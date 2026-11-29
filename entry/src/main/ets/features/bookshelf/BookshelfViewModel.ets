@@ -23,11 +23,13 @@ export class BookshelfViewModel {
   readingCount: number = 0;
   lastReadBookId: string = '';
   loadFailed: boolean = false;
+  removingBookId: string = '';
   private readonly repository: BookshelfRepository;
   private readonly importer: FileImporter;
   private readonly downloader: BookDownloader;
   private readonly downloads: Map<string, BookDownload> = new Map<string, BookDownload>();
   private readonly operations: Map<string, CancellationToken> = new Map<string, CancellationToken>();
+  private readonly downloadCompletions: Map<string, Promise<void>> = new Map<string, Promise<void>>();
   private readonly files: BookFileStore | undefined;
   private dataVersion: number = 0;
   private readonly items: Map<string, BookItemViewModel> = new Map<string, BookItemViewModel>();
@@ -99,9 +101,12 @@ export class BookshelfViewModel {
 
   async downloadBook(book: Book): Promise<void> {
     const current = this.books.find((item: Book) => item.id === book.id);
-    if (!current || this.busy || this.loadFailed || current.hasLocalFile() ||
+    if (!current || this.busy || this.loadFailed || this.removingBookId === book.id || current.hasLocalFile() ||
       this.operations.has(book.id)) return;
     const signal = new CancellationToken();
+    let finish: () => void = () => {};
+    const completion = new Promise<void>((resolve) => { finish = resolve; });
+    this.downloadCompletions.set(book.id, completion);
     this.operations.set(book.id, signal);
     this.message = '';
     this.downloads.set(book.id, new BookDownload(DownloadState.Downloading, -1));
@@ -158,6 +163,8 @@ export class BookshelfViewModel {
       if (file) this.files?.release(file);
       if (this.operations.get(book.id) === signal) this.operations.delete(book.id);
       this.applyFilters();
+      if (this.downloadCompletions.get(book.id) === completion) this.downloadCompletions.delete(book.id);
+      finish();
     }
   }
 
@@ -167,6 +174,48 @@ export class BookshelfViewModel {
     if (!signal) return;
     this.downloads.set(book.id, new BookDownload(DownloadState.Canceling, -1));
     signal.cancel();
+    this.applyFilters();
+  }
+
+  async removeBook(book: Book): Promise<boolean> {
+    if (this.busy || this.loadFailed || this.removingBookId || !this.books.some((item: Book) => item.id === book.id)) return false;
+    this.removingBookId = book.id;
+    this.message = '正在移除书籍…';
+    let committed = false;
+    try {
+      const completion = this.downloadCompletions.get(book.id);
+      if (completion) { this.cancelDownload(book); await Promise.resolve(completion); }
+      const removed = await this.repository.removeBook(book.id);
+      committed = true;
+      this.forgetBook(book.id);
+      if (removed?.localFile && this.files) {
+        const remaining = await this.repository.listBooks();
+        if (!remaining.some((item: Book) => item.localFile?.uri === removed.localFile!.uri)) await this.files.discard(removed.localFile);
+      }
+      this.message = '已从书架删除。';
+      return true;
+    } catch (error) {
+      if (!committed) {
+        try {
+          // 写入返回异常时可能已经提交；只根据成功读取的数据库确认，不提前删除文件。
+          committed = !(await this.repository.listBooks()).some((item: Book) => item.id === book.id);
+          if (committed) this.forgetBook(book.id);
+        } catch { /* 无法确认时保留当前书架和文件，允许后续重新加载或重试。 */ }
+      }
+      this.message = committed ? '书籍已移除，残留文件将在下次启动时重试清理。' :
+        error instanceof AppError ? error.message : '删除失败，书籍与本地文件已保留，请重试。';
+      return committed;
+    } finally {
+      this.removingBookId = '';
+      this.applyFilters();
+    }
+  }
+
+  private forgetBook(bookId: string): void {
+    this.dataVersion++;
+    this.books = this.books.filter((item: Book) => item.id !== bookId);
+    this.history = this.history.filter((item: ReadingRecord) => item.book.id !== bookId);
+    this.downloads.delete(bookId);
     this.applyFilters();
   }
 

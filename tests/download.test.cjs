@@ -516,3 +516,73 @@ test('cancel/retry, regrouping and metadata reload keep live card state without 
   await f.shelf.downloadBook(f.original); assert.equal(failedItem.download.state, DownloadState.Failed);
   assert.equal(f.shelf.itemFor(f.original.id), failedItem); assert.deepEqual(f.shelf.rows(3).map(row => row.id), keys);
 });
+
+test('removal cancels an active download, waits for cleanup and cannot be undone by late progress', async () => {
+  const transfer = deferred(), cleanup = deferred(), cleaning = deferred(); let report, signal, calls = 0;
+  const f = shelfFixture({ download: async (_book, callback, token) => { calls++; report = callback; signal = token; return transfer.promise; } });
+  await f.shelf.load();
+  const discard = f.files.discard.bind(f.files);
+  f.files.discard = async file => { cleaning.resolve(); await cleanup.promise; await discard(file); };
+  const download = f.shelf.downloadBook(f.original), removal = f.shelf.removeBook(f.original);
+  assert.equal(signal.cancelled, true); assert.equal(f.shelf.removingBookId, f.original.id);
+  assert.equal(await f.shelf.removeBook(f.original), false);
+  await f.shelf.downloadBook(f.original); assert.equal(calls, 1);
+  transfer.resolve(localFile()); await cleaning.promise;
+  assert.equal((await f.repository.listBooks()).length, 1); assert.equal((await f.repository.listHistory()).length, 1);
+  cleanup.resolve(); await download; assert.equal(await removal, true);
+  report(0.8, 80, 100); assert.equal(f.shelf.entries.length, 0); assert.equal(f.shelf.history.length, 0);
+  assert.equal((await f.repository.listBooks()).length, 0); assert.equal(f.files.state.discarded.length, 1);
+  assert.equal(f.shelf.removingBookId, '');
+});
+
+test('removal waits for saving to commit before deleting its newly registered file', async () => {
+  const saving = deferred(), release = deferred(); let token;
+  const f = shelfFixture({ download: async (_book, _report, signal) => { token = signal; return localFile(); } });
+  await f.shelf.load(); const save = f.repository.saveLocalFile.bind(f.repository);
+  f.repository.saveLocalFile = async (...args) => { saving.resolve(); await release.promise; return save(...args); };
+  const downloading = f.shelf.downloadBook(f.original); await saving.promise;
+  const removal = f.shelf.removeBook(f.original); assert.equal(token.cancelled, false);
+  assert.equal((await f.repository.listBooks()).length, 1); release.resolve(); await downloading;
+  assert.equal(await removal, true); assert.equal(f.files.state.discarded[0].uri, localFile().uri);
+  assert.equal(f.shelf.books.length, 0); assert.equal((await f.repository.listHistory()).length, 0);
+});
+
+test('failed removal retains files and history, clears busy state and allows retry', async () => {
+  const f = shelfFixture({ download: async () => localFile() });
+  await f.repository.saveLocalFile(f.original.id, localFile()); await f.shelf.load();
+  const remove = f.repository.removeBook.bind(f.repository);
+  f.repository.removeBook = async () => { throw new AppError('DATABASE_WRITE', '无法删除书籍'); };
+  assert.equal(await f.shelf.removeBook(f.original), false); assert.equal(f.shelf.books.length, 1);
+  assert.equal(f.shelf.history.length, 1); assert.equal(f.files.state.discarded.length, 0); assert.equal(f.shelf.removingBookId, '');
+  f.repository.removeBook = remove; assert.equal(await f.shelf.removeBook(f.original), true);
+  assert.equal(f.files.state.discarded.length, 1); assert.equal(f.shelf.books.length, 0);
+});
+
+test('uncertain deletion never removes a file without confirmed database state', async () => {
+  const f = shelfFixture({ download: async () => localFile() });
+  await f.repository.saveLocalFile(f.original.id, localFile()); await f.shelf.load();
+  const remove = f.repository.removeBook.bind(f.repository), list = f.repository.listBooks.bind(f.repository);
+  f.repository.removeBook = async id => { await remove(id); f.repository.listBooks = async () => { throw new Error('unreadable'); }; throw new Error('uncertain'); };
+  assert.equal(await f.shelf.removeBook(f.original), false); assert.equal(f.files.state.discarded.length, 0);
+  f.repository.listBooks = list; await f.shelf.load(); assert.equal(f.shelf.books.length, 0);
+});
+
+test('confirmed deletion with failed disk cleanup retains only an orphan until startup recovery', async t => {
+  const f = fileFixture(t), store = f.create(), pending = await store.create(); pending.write(ab(pdf));
+  const file = await pending.complete(BookFormat.PDF); store.release(file);
+  const saved = book().withLocalFile(file), repository = new MemoryBookshelfRepository([saved]);
+  const removeFile = store.discard.bind(store); store.discard = async () => { throw new AppError('FILE_CLEANUP', '无法删除文件'); };
+  const shelf = new BookshelfViewModel(repository, { importBook: async () => undefined }, { download: async () => file }, store);
+  await shelf.load(); assert.equal(await shelf.removeBook(saved), true); assert.equal(shelf.books.length, 0);
+  assert.match(shelf.message, /下次启动/); assert.equal(await store.verify(file), true);
+  store.discard = removeFile; await f.create().recover([]); assert.equal(await store.verify(file), false);
+});
+
+test('removing one of two references cannot delete the other collection’s local file', async () => {
+  const f = shelfFixture({ download: async () => localFile() });
+  await f.repository.saveLocalFile(f.original.id, localFile());
+  const other = new Book('other-reference', '另一本书', '', BookFormat.PDF, '', '', false).withLocalFile(localFile());
+  await f.repository.addBook(other); await f.shelf.load(); assert.equal(await f.shelf.removeBook(f.original), true);
+  assert.equal(f.files.state.discarded.length, 0); assert.equal(f.shelf.books[0].hasLocalFile(), true);
+  assert.equal(await f.shelf.removeBook(other), true); assert.equal(f.files.state.discarded.length, 1);
+});

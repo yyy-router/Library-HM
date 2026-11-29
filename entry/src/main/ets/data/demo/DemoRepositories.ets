@@ -50,6 +50,13 @@ export class DemoBookshelfRepository implements BookshelfRepository {
     return this.books.slice();
   }
 
+  async removeBook(bookId: string): Promise<Book | undefined> {
+    const book = this.books.find((item: Book) => item.id === bookId);
+    this.books = this.books.filter((item: Book) => item.id !== bookId);
+    this.history.delete(bookId);
+    return book;
+  }
+
   async addBook(book: Book): Promise<void> {
     if (!this.books.some((item: Book) => item.collectionKey === book.collectionKey)) {
       this.books = [book, ...this.books];

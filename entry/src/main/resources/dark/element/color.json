@@ -67,6 +67,8 @@
     {
       "name": "shelf_bottom",
       "value": "#2B2A28"
-    }
+    },
+    { "name": "danger", "value": "#FFB4AB" },
+    { "name": "danger_surface", "value": "#492522" }
   ]
 }

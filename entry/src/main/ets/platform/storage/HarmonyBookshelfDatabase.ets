@@ -1,7 +1,7 @@
 import { relationalStore } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { AppError } from '../../core/error/AppError';
-import { BOOKSHELF_SCHEMA, BookshelfDatabase, DatabaseRow, DatabaseValue } from '../../data/local/BookshelfDatabase';
+import { BOOKSHELF_SCHEMA, BOOKSHELF_DELETE_HISTORY, BookshelfDatabase, DatabaseRow, DatabaseValue } from '../../data/local/BookshelfDatabase';
 
 export class HarmonyBookshelfDatabase implements BookshelfDatabase {
   private context: common.Context | undefined = undefined;
@@ -61,7 +61,7 @@ export class HarmonyBookshelfDatabase implements BookshelfDatabase {
           store.version = 1;
           store.commit();
         } catch { store.rollBack(); throw new Error('Database initialization failed'); }
-      }
+      } else await store.executeSql(BOOKSHELF_DELETE_HISTORY);
       return store;
     } catch {
       try { store?.close(); }

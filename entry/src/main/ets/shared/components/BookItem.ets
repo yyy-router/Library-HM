@@ -12,9 +12,22 @@ export struct BookItem {
   coverImages: CoverImageRepository | undefined = undefined;
   @Prop lastRead: boolean = false;
   @Prop bookWidth: number = 190;
+  @Prop dragEnabled: boolean = true;
   onAction: (book: Book) => void = () => {};
   onDownload: (book: Book) => void = () => {};
   onCancel: (book: Book) => void = () => {};
+  onDragBook: (book: Book) => void = () => {};
+  onDragBookEnd: () => void = () => {};
+
+  @Builder
+  draggingBookPreview() {
+    Text(this.viewModel.book.title)
+      .fontSize(14).fontColor(ReaderTheme.INK)
+      .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+      .width(180).padding(16).backgroundColor(ReaderTheme.SURFACE).borderRadius(12)
+      .border({ width: 1, color: ReaderTheme.LINE })
+  }
+
   private actionLabel(): string {
     if (this.viewModel.book.hasLocalFile()) return this.viewModel.progress > 0 ? '继续阅读' : '开始阅读';
     if (this.viewModel.download.state === DownloadState.Saving) return '正在保存';
@@ -109,6 +122,12 @@ export struct BookItem {
     .clip(true)
     .shadow({ radius: 9, color: ReaderTheme.SHADOW, offsetX: 4, offsetY: 5 })
     .enabled(this.actionEnabled)
+    .draggable(this.actionEnabled && this.dragEnabled)
+    .onDragStart((_event: DragEvent): DragItemInfo => {
+      this.onDragBook(this.viewModel.book);
+      return { builder: () => { this.draggingBookPreview(); } };
+    })
+    .onDragEnd(() => this.onDragBookEnd())
     .accessibilityDescription(this.viewModel.book.hasLocalFile() ? '已有本地文件' : '已收藏，下载后可阅读')
   }
 }

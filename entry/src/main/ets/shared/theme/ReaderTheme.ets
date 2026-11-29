@@ -16,4 +16,6 @@ export class ReaderTheme {
   static readonly SHELF_TOP: Resource = $r('app.color.shelf_top');
   static readonly SHELF_MIDDLE: Resource = $r('app.color.shelf_middle');
   static readonly SHELF_BOTTOM: Resource = $r('app.color.shelf_bottom');
+  static readonly DANGER: Resource = $r('app.color.danger');
+  static readonly DANGER_SURFACE: Resource = $r('app.color.danger_surface');
 }

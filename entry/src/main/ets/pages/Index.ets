@@ -18,6 +18,7 @@ import { ReaderTheme } from '../shared/theme/ReaderTheme';
 struct Index {
   @State private activeTab: number = 0;
   @State private readerVisible: boolean = false;
+  @State private shelfDragging: boolean = false;
   @State private detailsVisible: boolean = false;
   @State private detailsOpening: boolean = false;
   @State private detailsPreparing: boolean = false;
@@ -190,6 +191,7 @@ struct Index {
     .onClick(() => {
       this.activeTab = index;
       if (index === 1) this.bookshelfViewModel.load();
+      else this.homeViewModel.refreshShelf();
     })
   }
 
@@ -227,7 +229,8 @@ struct Index {
                 onOpenDetails: (book: Book) => this.openDetails(book) })
             } else {
               BookshelfPage({ viewModel: this.bookshelfViewModel, pageWidth: this.pageWidth, coverImages: appContainer.covers,
-                onOpenBook: (book: Book) => { this.openBook(book); } })
+                onOpenBook: (book: Book) => { this.openBook(book); },
+                onDragStateChange: (dragging: boolean) => { this.shelfDragging = dragging; } })
             }
           }
           .width('100%')
@@ -239,7 +242,7 @@ struct Index {
       // 保留列表作为淡入淡出的底层，避免切换时先露出一帧空背景。
       .enabled(!this.detailsOpening && !this.detailsVisible)
       .accessibilityLevel(this.detailsVisible ? 'no-hide-descendants' : 'auto')
-      if (!this.readerVisible && !this.detailsVisible) {
+      if (!this.readerVisible && !this.detailsVisible && !this.shelfDragging) {
         this.bottomNavigation()
       }
       if (this.detailsVisible) {

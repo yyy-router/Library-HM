@@ -35,5 +35,11 @@ export class MemoryBookshelfRepository implements BookshelfRepository {
     return saved;
   }
   async getReadingRecord(bookId: string): Promise<ReadingRecord | undefined> { return this.history.get(bookId); }
+  async removeBook(bookId: string): Promise<Book | undefined> {
+    const book = this.books.find((item: Book) => item.id === bookId);
+    this.books = this.books.filter((item: Book) => item.id !== bookId);
+    this.history.delete(bookId);
+    return book;
+  }
   async saveReadingRecord(record: ReadingRecord): Promise<void> { this.history.set(record.book.id, record); }
 }
