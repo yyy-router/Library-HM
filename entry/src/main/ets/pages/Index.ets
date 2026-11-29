@@ -26,7 +26,7 @@ struct Index {
   @State private homeViewModel: HomeViewModel = new HomeViewModel(
     appContainer.catalog, appContainer.bookshelf, appContainer.account);
   @State private bookshelfViewModel: BookshelfViewModel = new BookshelfViewModel(
-    appContainer.bookshelf, appContainer.importer, appContainer.downloader);
+    appContainer.bookshelf, appContainer.importer, appContainer.downloader, appContainer.files);
   @State private readerViewModel: ReaderViewModel = new ReaderViewModel(appContainer.bookshelf, appContainer.files);
   @State private detailsViewModel: BookDetailsViewModel = new BookDetailsViewModel(
     appContainer.catalog, appContainer.bookshelf);

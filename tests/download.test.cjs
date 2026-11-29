@@ -200,6 +200,32 @@ test('EPUB validation rejects inconsistent local headers, encrypted entries, dup
     ['META-INF/container.xml', '<container/>'], ['META-INF/container.xml', '<other/>']])), BookFormat.EPUB), { code: 'INVALID_BOOK_FILE' });
 });
 
+test('production download validates and persists actual disk bytes before a restarted shelf can open them offline', async t => {
+  const f = fileFixture(t), store = f.create(), repository = new MemoryBookshelfRepository([book(BookFormat.Unknown)]);
+  const transport = { send: async request => {
+    assert.ok(request.url.endsWith('/file')); return json({ success: 1, file: { downloadLink: fileUrl } });
+  }, stream: async (_request, sink) => {
+    sink.headers({ 'content-length': String(pdf.length) });
+    for (let index = 0; index < pdf.length; index += 11) sink.write(ab(pdf.subarray(index, index + 11)));
+    return new HttpStreamResponse(200, { 'content-length': String(pdf.length) }, pdf.length);
+  } };
+  const app = new AppContainer(transport, origin, undefined, undefined, repository, store);
+  await app.api.sessions.set('42', 'synthetic-key', new AccountSession('42', 'Reader'));
+  const shelf = new BookshelfViewModel(repository, app.importer, app.downloader, store); await shelf.load();
+  await shelf.downloadBook(book(BookFormat.Unknown)); assert.equal(shelf.books[0].hasLocalFile(), true);
+  const snapshot = BookSnapshot.encode((await repository.listBooks())[0]);
+  await app.account.signOut();
+  const restoredBook = BookSnapshot.decode(snapshot, book().id);
+  const restoredRepository = new MemoryBookshelfRepository([restoredBook]);
+  const restoredStore = f.create();
+  const restoredShelf = new BookshelfViewModel(restoredRepository, app.importer, app.downloader, restoredStore);
+  await restoredShelf.load(); assert.equal(restoredShelf.entries[0].download.state, DownloadState.Downloaded);
+  assert.deepEqual(fs.readFileSync(f.physical(restoredShelf.books[0].localUri)), pdf);
+  assert.equal(await new ReaderViewModel(restoredRepository, restoredStore).open(restoredShelf.books[0]), true);
+  fs.unlinkSync(f.physical(restoredBook.localUri)); await restoredShelf.load();
+  assert.equal(restoredShelf.entries[0].download.state, DownloadState.NotDownloaded);
+});
+
 function fileFixture(t) {
   const parent = path.resolve('.local/ci'); fs.mkdirSync(parent, { recursive: true });
   const directory = fs.mkdtempSync(path.join(parent, 'download-'));
@@ -362,10 +388,131 @@ function shelfFixture(downloader, files = memoryFiles()) {
   return { original, record, repository, shelf, files };
 }
 
+test('bookshelf blocks duplicates and reading while saving; only verified, registered files become downloaded', async () => {
+  const transfer = deferred(), registration = deferred(), saving = deferred(); let calls = 0;
+  const f = shelfFixture({ download: async (_book, progress) => { calls++; progress(-1, 100, 0); return transfer.promise; } });
+  await f.shelf.load(); const realSave = f.repository.saveLocalFile.bind(f.repository);
+  f.repository.saveLocalFile = async (...args) => { saving.resolve(); await registration.promise; return realSave(...args); };
+  const pending = f.shelf.downloadBook(f.original); await f.shelf.downloadBook(f.original);
+  assert.equal(calls, 1); assert.equal(f.shelf.entries[0].download.progress, -1); assert.equal(f.shelf.entries[0].download.receivedBytes, 100);
+  transfer.resolve(localFile()); await saving.promise;
+  assert.equal(f.shelf.entries[0].download.state, DownloadState.Saving); assert.equal(f.shelf.books[0].hasLocalFile(), false);
+  f.shelf.cancelDownload(f.original); assert.equal(f.shelf.entries[0].download.state, DownloadState.Saving);
+  registration.resolve(); await pending;
+  assert.equal(f.shelf.entries[0].download.state, DownloadState.Downloaded); assert.equal(f.shelf.books[0].hasLocalFile(), true);
+  assert.equal((await f.repository.listHistory())[0].progress, 0.4); assert.equal(f.files.state.discarded.length, 0);
+});
+
+test('cancel waits for cleanup, preserves history and isolates late progress from a subsequent retry', async () => {
+  const transfers = [deferred(), deferred()]; const callbacks = []; let index = 0;
+  const f = shelfFixture({ download: async (_book, progress) => { callbacks.push(progress); return transfers[index++].promise; } });
+  await f.shelf.load(); const first = f.shelf.downloadBook(f.original); f.shelf.cancelDownload(f.original);
+  await f.shelf.downloadBook(f.original); assert.equal(index, 1); assert.equal(f.shelf.entries[0].download.state, DownloadState.Canceling);
+  transfers[0].resolve(localFile()); await first; assert.equal(f.files.state.discarded.length, 1);
+  assert.equal(f.shelf.entries[0].download.state, DownloadState.NotDownloaded);
+  const second = f.shelf.downloadBook(f.original); callbacks[0](0.9, 90, 100); callbacks[1](0.2, 20, 100);
+  assert.equal(f.shelf.entries[0].download.progress, 0.2); assert.equal(f.shelf.books[0].hasLocalFile(), false);
+  transfers[1].resolve(localFile()); await second; assert.equal((await f.repository.listHistory())[0].progress, 0.4);
+});
+
+test('database registration failure cleans a new orphan but a committed or uncertain file is not deleted', async () => {
+  for (const mode of ['failed', 'committed', 'uncertain']) {
+    const f = shelfFixture({ download: async () => localFile() }); await f.shelf.load();
+    const save = f.repository.saveLocalFile.bind(f.repository);
+    f.repository.saveLocalFile = async (...args) => {
+      if (mode !== 'failed') await save(...args);
+      if (mode === 'uncertain') f.repository.listBooks = async () => { throw new Error('unreadable'); };
+      throw new AppError('DATABASE_WRITE', '数据库写入失败');
+    };
+    await f.shelf.downloadBook(f.original);
+    assert.equal(f.files.state.discarded.length, mode === 'failed' ? 1 : 0);
+    assert.equal(f.shelf.books[0].hasLocalFile(), mode === 'committed');
+    assert.equal(f.shelf.entries[0].download.state, mode === 'committed' ? DownloadState.Downloaded : DownloadState.Failed);
+  }
+});
+
+test('missing files restore as bookmarks without losing history; failed database reads never trigger orphan cleanup', async () => {
+  const f = shelfFixture({ download: async () => localFile() });
+  await f.repository.saveLocalFile(f.original.id, localFile()); f.files.state.ready = false;
+  await f.shelf.load(); assert.equal(f.shelf.books[0].hasLocalFile(), false); assert.equal(f.shelf.history[0].progress, 0.4);
+  assert.match(f.shelf.message, /丢失/); assert.equal(f.files.state.recovered.length, 1);
+  assert.equal((await f.repository.listBooks())[0].hasLocalFile(), true);
+  f.repository.listBooks = async () => { throw new AppError('DATABASE_READ', '数据库读取失败'); };
+  await f.shelf.load(); assert.equal(f.files.state.recovered.length, 1); assert.equal(f.shelf.loadFailed, true);
+  const reader = new ReaderViewModel(f.repository, f.files);
+  assert.equal(await reader.open(f.original.withLocalFile(localFile())), false); assert.match(reader.message, /丢失/);
+});
+
+test('a concurrent reload cannot replace a completed download with an older bookmark snapshot', async () => {
+  const transfer = deferred(), reading = deferred(), readStarted = deferred();
+  const f = shelfFixture({ download: async () => transfer.promise }); await f.shelf.load();
+  const pending = f.shelf.downloadBook(f.original); const list = f.repository.listBooks.bind(f.repository); let once = true;
+  f.repository.listBooks = async () => { if (once) { once = false; const old = await list(); readStarted.resolve(); await reading.promise; return old; } return list(); };
+  const reload = f.shelf.load(); await readStarted.promise; transfer.resolve(localFile()); await pending;
+  reading.resolve(); await reload; assert.equal(f.shelf.books[0].hasLocalFile(), true);
+});
+
 test('reader opening a newer unavailable book clears pending state and ignores the older file verification', async () => {
   const files = memoryFiles(), verify = deferred(); files.verify = async () => verify.promise;
   const reader = new ReaderViewModel(new MemoryBookshelfRepository(), files);
   const old = reader.open(book().withLocalFile(localFile())); assert.equal(reader.busy, true);
   assert.equal(await reader.open(book()), false); assert.equal(reader.busy, false);
   verify.resolve(true); assert.equal(await old, false); assert.equal(reader.busy, false); assert.match(reader.message, /尚无本地文件/);
+});
+
+test('download progress and terminal states preserve row keys and card identity while publishing current values', async t => {
+  let now = 1000; t.mock.method(Date, 'now', () => now);
+  const transfer = deferred(), registration = deferred(), saving = deferred(); let report;
+  const f = shelfFixture({ download: async (_book, progress) => { report = progress; return transfer.promise; } });
+  const other = new Book('unrelated', '另一本书', '作者', BookFormat.PDF, '', '', false);
+  await f.repository.addBook(other); await f.shelf.load();
+  const rowKeys = f.shelf.rows(3).map(row => row.id), item = f.shelf.itemFor(f.original.id);
+  const cardRow = f.shelf.cardRows(3)[0];
+  const sibling = f.shelf.itemFor(other.id), siblingDownload = sibling.download;
+  const save = f.repository.saveLocalFile.bind(f.repository);
+  f.repository.saveLocalFile = async (...args) => { saving.resolve(); await registration.promise; return save(...args); };
+  const pending = f.shelf.downloadBook(f.original);
+  for (const [progress, received, total] of [[-1, 65536, 0], [-1, 524288, 0], [0.4, 40, 100], [1, 100, 100]]) {
+    now += 200; report(progress, received, total);
+    assert.deepEqual(f.shelf.rows(3).map(row => row.id), rowKeys);
+    assert.equal(f.shelf.itemFor(f.original.id), item);
+    assert.equal(f.shelf.cardRows(3)[0].id, cardRow.id);
+    assert.equal(f.shelf.cardRows(3)[0].items[0], cardRow.items[0]);
+    assert.equal(item.book, f.original, 'progress must not replace the cover book');
+    assert.equal(item.download.progress, progress); assert.equal(item.download.receivedBytes, received);
+    assert.equal(f.shelf.itemFor(other.id), sibling); assert.equal(sibling.download, siblingDownload);
+  }
+  transfer.resolve(localFile()); await saving.promise;
+  assert.equal(item.download.state, DownloadState.Saving);
+  assert.deepEqual(f.shelf.rows(3).map(row => row.id), rowKeys);
+  registration.resolve(); await pending;
+  assert.equal(f.shelf.itemFor(f.original.id), item); assert.equal(item.download.state, DownloadState.Downloaded);
+  assert.equal(item.book.hasLocalFile(), true); assert.equal(item.book.localFile.uri, localFile().uri);
+  assert.deepEqual(f.shelf.rows(3).map(row => row.id), rowKeys);
+  await f.repository.saveReadingRecord(new ReadingRecord(item.book, 0.7, 'epubcfi(/6/4)', 200));
+  await f.shelf.load(); assert.equal(f.shelf.itemFor(f.original.id), item); assert.equal(item.progress, 0.7);
+  assert.deepEqual(f.shelf.rows(3).map(row => row.id), rowKeys);
+});
+
+test('cancel/retry, regrouping and metadata reload keep live card state without freezing stable-key nodes', async () => {
+  const transfer = deferred();
+  const f = shelfFixture({ download: async () => transfer.promise }); await f.shelf.load();
+  const item = f.shelf.itemFor(f.original.id), keys = f.shelf.rows(3).map(row => row.id);
+  const pending = f.shelf.downloadBook(f.original); f.shelf.cancelDownload(f.original);
+  assert.equal(item.download.state, DownloadState.Canceling); assert.deepEqual(f.shelf.rows(3).map(row => row.id), keys);
+  transfer.reject(new AppError('HTTP_CANCELLED', '取消')); await pending;
+  assert.equal(item.download.state, DownloadState.NotDownloaded); assert.equal(f.shelf.itemFor(f.original.id), item);
+  f.shelf.setQuery('no-match'); assert.equal(f.shelf.entries.length, 0);
+  f.shelf.setQuery(''); assert.equal(f.shelf.itemFor(f.original.id), item);
+  assert.equal(f.shelf.rows(2)[0].entries[0].book.id, f.original.id);
+  assert.equal(f.shelf.cardRows(2)[0].items[0], item);
+  const richer = new Book(f.original.id, f.original.title, f.original.author, f.original.format, '补齐的简介', '', false,
+    '', 0.75, '#E8EEE7', undefined, f.original.source);
+  await f.repository.enrichBook(richer); await f.shelf.load();
+  assert.equal(f.shelf.itemFor(f.original.id), item); assert.equal(item.book.description, '补齐的简介');
+  assert.deepEqual(f.shelf.rows(3).map(row => row.id), keys);
+  f.shelf = new BookshelfViewModel(f.repository, { importBook: async () => undefined }, { download: async () => { throw new Error('synthetic'); } }, f.files);
+  await f.shelf.load(); const failedItem = f.shelf.itemFor(f.original.id);
+  await f.shelf.downloadBook(f.original); assert.equal(failedItem.download.state, DownloadState.Failed);
+  assert.equal(f.shelf.itemFor(f.original.id), failedItem); assert.deepEqual(f.shelf.rows(3).map(row => row.id), keys);
 });

@@ -1,6 +1,7 @@
 import { Book } from '../../domain/model/Book';
-import { ShelfEntry, ShelfFilter, ShelfRow, ShelfSort } from '../../domain/model/ShelfEntry';
+import { ShelfFilter, ShelfSort } from '../../domain/model/ShelfEntry';
 import { BookItem } from '../../shared/components/BookItem';
+import { BookItemRow, BookItemViewModel } from '../../shared/components/BookItemViewModel';
 import { EmptyState } from '../../shared/components/EmptyState';
 import { ReaderIcon } from '../../shared/components/ReaderIcon';
 import { ReaderTheme } from '../../shared/theme/ReaderTheme';
@@ -13,7 +14,6 @@ export struct BookshelfPage {
   @Prop pageWidth: number = 1000;
   coverImages: CoverImageRepository | undefined = undefined;
   onOpenBook: (book: Book) => void = () => {};
-
   private columns(): number { return this.pageWidth > 1100 ? 4 : this.pageWidth > 600 ? 3 : 2; }
   private gap(): number { return this.pageWidth > 1100 ? 42 : 24; }
   private bookWidth(): number {
@@ -22,8 +22,8 @@ export struct BookshelfPage {
       (this.columns() - 1) * this.gap()) / this.columns());
   }
 
-  private emptySlots(row: ShelfRow): number[] {
-    return [0, 1, 2, 3].slice(0, this.columns() - row.entries.length);
+  private emptySlots(row: BookItemRow): number[] {
+    return [0, 1, 2, 3].slice(0, this.columns() - row.items.length);
   }
 
   @Builder
@@ -89,20 +89,20 @@ export struct BookshelfPage {
   }
 
   @Builder
-  shelfRow(row: ShelfRow) {
+  shelfRow(row: BookItemRow) {
     Column() {
       Row({ space: this.gap() }) {
-        ForEach(row.entries, (entry: ShelfEntry) => {
+        ForEach(row.items, (item: BookItemViewModel) => {
           Column() {
-            BookItem({ book: entry.book, progress: entry.progress, coverImages: this.coverImages,
-              downloadState: entry.download.state, downloadProgress: entry.download.progress,
-              lastRead: entry.book.id === this.viewModel.lastReadBookId,
+            BookItem({ viewModel: item, coverImages: this.coverImages,
+              lastRead: item.book.id === this.viewModel.lastReadBookId,
               bookWidth: this.bookWidth(), actionEnabled: !this.viewModel.busy,
               onAction: (book: Book) => this.onOpenBook(book),
-              onDownload: (book: Book) => { this.viewModel.downloadBook(book); } })
+              onDownload: (book: Book) => { this.viewModel.downloadBook(book); },
+              onCancel: (book: Book) => this.viewModel.cancelDownload(book) })
           }
           .layoutWeight(1)
-        }, (entry: ShelfEntry) => entry.book.id)
+        }, (item: BookItemViewModel) => item.book.id)
         ForEach(this.emptySlots(row), (slot: number) => {
           Blank().layoutWeight(1)
         }, (slot: number) => `${slot}`)
@@ -155,14 +155,19 @@ export struct BookshelfPage {
         if (this.viewModel.message.length > 0) {
           Text(this.viewModel.message).fontSize(13).fontColor(ReaderTheme.BLUE).width('100%')
         }
-        if (this.viewModel.entries.length === 0) {
+        if (this.viewModel.loadFailed) {
+          Button('重试加载书架').backgroundColor(ReaderTheme.BLUE).fontColor(ReaderTheme.ON_ACCENT)
+            .onClick(() => { this.viewModel.load(); })
+        } else if (this.viewModel.busy && this.viewModel.entries.length === 0) {
+          LoadingProgress().width(30).height(30).color(ReaderTheme.BLUE)
+        } else if (this.viewModel.entries.length === 0) {
           EmptyState({ title: this.viewModel.books.length > 0 ? '没有符合条件的图书' : '书架还是空的',
             description: this.viewModel.books.length > 0 ? '换个关键词或阅读状态试试。' : '导入图书，或从首页搜索结果加入书架。' })
         } else {
           Column() {
-            ForEach(this.viewModel.rows(this.columns()), (row: ShelfRow) => {
+            ForEach(this.viewModel.cardRows(this.columns()), (row: BookItemRow) => {
               this.shelfRow(row)
-            }, (row: ShelfRow) => row.id)
+            }, (row: BookItemRow) => row.id)
           }
           .width('100%')
         }
