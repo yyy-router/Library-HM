@@ -34,6 +34,10 @@ sign-config.json5
 *.credentials.json
 *.local.json
 .local/
+*.[dD][bB]
+*.[dD][bB]-wal
+*.[dD][bB]-shm
+*.[dD][bB]-journal
 /scripts/run-harmony.local.ps1
 
 # Documentation: keep existing local notes ignored; share the CI guide

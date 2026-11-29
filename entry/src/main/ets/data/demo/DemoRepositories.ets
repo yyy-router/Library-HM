@@ -51,9 +51,17 @@ export class DemoBookshelfRepository implements BookshelfRepository {
   }
 
   async addBook(book: Book): Promise<void> {
-    if (!this.books.some((item: Book) => item.id === book.id)) {
+    if (!this.books.some((item: Book) => item.collectionKey === book.collectionKey)) {
       this.books = [book, ...this.books];
-    }
+    } else await this.enrichBook(book);
+  }
+
+  async enrichBook(book: Book): Promise<Book | undefined> {
+    const original = this.books.find((item: Book) => item.collectionKey === book.collectionKey);
+    if (!original) return undefined;
+    const enriched = original.fillMissingMetadata(book);
+    if (enriched !== original) this.books = this.books.map((item: Book) => item.id === original.id ? enriched : item);
+    return enriched;
   }
 
   async listHistory(): Promise<ReadingRecord[]> {

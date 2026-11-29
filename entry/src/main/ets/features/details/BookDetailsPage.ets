@@ -52,8 +52,8 @@ export struct BookDetailsPage {
         }
       }
       .height(26)
-      Button(this.viewModel.saving ? '正在收藏' : this.viewModel.saved ? '前往书架' :
-        this.viewModel.shelfLoading ? '正在读取书架' : this.viewModel.shelfReady ? '收藏到书架' : '重试读取书架',
+      Button(this.viewModel.saving ? '正在收藏' : this.viewModel.shelfLoading ? '正在读取书架' :
+        !this.viewModel.shelfReady ? '重试书架信息' : this.viewModel.saved ? '前往书架' : '收藏到书架',
         { type: ButtonType.Normal })
         .fontSize(15)
         .height(46)
@@ -65,8 +65,8 @@ export struct BookDetailsPage {
         .enabled(!this.viewModel.saving && !this.viewModel.shelfLoading)
         .margin({ top: 8 })
         .onClick(() => {
-          if (this.viewModel.saved) this.onShelf();
-          else if (!this.viewModel.shelfReady) this.viewModel.refreshShelf();
+          if (!this.viewModel.shelfReady) this.viewModel.refreshShelf();
+          else if (this.viewModel.saved) this.onShelf();
           else this.viewModel.save();
         })
       Text(this.viewModel.saved ? '已收藏，可前往书架下载或打开已有文件。' : '收藏书目后，可在书架下载。')

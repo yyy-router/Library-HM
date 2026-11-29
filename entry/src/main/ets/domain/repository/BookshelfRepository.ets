@@ -5,6 +5,7 @@ import { LocalBookFile } from '../model/LocalBookFile';
 export interface BookshelfRepository {
   listBooks(): Promise<Book[]>;
   addBook(book: Book): Promise<void>;
+  enrichBook(book: Book): Promise<Book | undefined>;
   saveLocalFile(bookId: string, file: LocalBookFile): Promise<Book>;
   listHistory(): Promise<ReadingRecord[]>;
   getReadingRecord(bookId: string): Promise<ReadingRecord | undefined>;

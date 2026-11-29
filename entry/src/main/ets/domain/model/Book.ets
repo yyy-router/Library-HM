@@ -46,6 +46,26 @@ export class Book {
 
   get formatLabel(): string { return this.source?.extension || (this.format === BookFormat.Unknown ? '' : this.format); }
 
+  // 同一上游书目在热门、搜索中可能缺少或补齐 hash，仍属于同一份收藏。
+  get collectionKey(): string { return this.source?.id ? `remote:${this.source.id}` : this.id; }
+
+  fillMissingMetadata(incoming: Book): Book {
+    const source = this.source;
+    const candidate = incoming.source;
+    if (!source || !candidate || this.collectionKey !== incoming.collectionKey || source.origin !== candidate.origin) return this;
+    const hash = source.hash || candidate.hash;
+    const extension = source.extension || candidate.extension;
+    const coverUrl = source.coverUrl || candidate.coverUrl;
+    const author = this.author || incoming.author;
+    const description = this.description || incoming.description;
+    const format = this.format === BookFormat.Unknown ? incoming.format : this.format;
+    if (hash === source.hash && extension === source.extension && coverUrl === source.coverUrl &&
+      author === this.author && description === this.description && format === this.format) return this;
+    return new Book(this.id, this.title, author, format, description, this.localUri, this.isDemo,
+      this.coverAsset, this.coverAspectRatio, this.coverBackground, this.localFile,
+      new RemoteBookSource(source.origin, source.id, hash, coverUrl, extension));
+  }
+
   asBookmark(): Book {
     return new Book(this.id, this.title, this.author, this.format, this.description, '', this.isDemo,
       this.coverAsset, this.coverAspectRatio, this.coverBackground, undefined, this.source);

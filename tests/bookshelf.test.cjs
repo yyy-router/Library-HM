@@ -1,0 +1,435 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const ts = require('typescript');
+const { DatabaseSync } = require('node:sqlite');
+global.Observed = target => target;
+const output = path.join(process.cwd(), '.local/ci/logic/dist');
+const load = file => require(path.join(output, file));
+const { PersistentBookshelfRepository } = load('data/local/PersistentBookshelfRepository.js');
+const { BookSnapshot } = load('data/local/BookSnapshot.js');
+const { MemoryBookshelfRepository } = load('data/local/MemoryBookshelfRepository.js');
+const { HomeViewModel, RecommendationState } = load('features/home/HomeViewModel.js');
+const { BookDetailsViewModel } = load('features/details/BookDetailsViewModel.js');
+const { BookDetails } = load('domain/model/BookDetails.js');
+const { Book, BookFormat } = load('domain/model/Book.js');
+const { RemoteBookSource } = load('domain/model/RemoteBookSource.js');
+const { LocalBookFile } = load('domain/model/LocalBookFile.js');
+const { ReadingRecord } = load('domain/model/ReadingRecord.js');
+const { AppContainer } = load('app/AppContainer.js');
+const { MemorySessionVault } = load('core/security/SessionVault.js');
+const origin = 'https://example.invalid';
+const book = (id = '1', hash = 'hash-a') => new Book(`remote:${id}:${hash}`, '测试书目', '作者',
+  BookFormat.Unknown, '简介', '', false, '', 0.75, '#E8EEE7', undefined,
+  new RemoteBookSource(origin, id, hash, 'https://covers.example.invalid/a.jpg', ''));
+const catalog = { getPopular: async () => [book()], getRecommended: async () => [book()],
+  search: async () => [book()], getDetails: async selected => new BookDetails(selected) };
+const account = { getSession: async () => undefined, signOut: async () => {} };
+const sparseBook = (id = '1', hash = '') => new Book(`remote:${id}:${hash}`, 'Stored title', '', BookFormat.Unknown,
+  '', '', false, '', 0.75, '#E8EEE7', undefined, new RemoteBookSource(origin, id, hash));
+const completeBook = (id = '1', hash = 'filled-hash', description = 'Full description') =>
+  new Book(`remote:${id}:${hash}`, 'Incoming title', 'Author', BookFormat.PDF, description, '', false,
+    '', 0.75, '#E8EEE7', undefined, new RemoteBookSource(origin, id, hash, 'https://covers.example.invalid/full.jpg', 'PDF'));
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+// Runs the real adapter SQL against desktop SQLite. Only HarmonyOS SDK calls are substituted;
+// these checks do not claim to run the HarmonyOS database service or ArkUI.
+function fixture(t) {
+  const parent = path.resolve('.local/ci'); fs.mkdirSync(parent, { recursive: true });
+  const directory = fs.mkdtempSync(path.join(parent, 'bookshelf-'));
+  const filename = path.join(directory, 'bookshelf.db');
+  const state = { stores: [], failOpen: false, failSql: '', failRead: false, failValue: false, closedResults: 0 };
+  const kit = { SecurityLevel: { S1: 1 }, getRdbStore: async (_context, config) => {
+    if (state.failOpen) throw new Error('synthetic-private-path');
+    assert.equal(config.name, 'bookshelf.db'); assert.equal(config.securityLevel, 1);
+    const db = new DatabaseSync(filename);
+    const store = {
+      db, closed: false,
+      get version() { return db.prepare('PRAGMA user_version').get().user_version; },
+      set version(value) { db.exec(`PRAGMA user_version = ${value}`); },
+      beginTransaction() { db.exec('BEGIN'); }, commit() { db.exec('COMMIT'); }, rollBack() { db.exec('ROLLBACK'); },
+      executeSql: async (sql, args = []) => {
+        if (state.failSql && sql.includes(state.failSql)) throw new Error('synthetic-private-path');
+        db.prepare(sql).run(...args);
+      },
+      querySql: async (sql, args) => {
+        if (state.failRead) throw new Error('synthetic-private-path');
+        const statement = db.prepare(sql), rows = statement.all(...args);
+        const names = statement.columns().map(column => column.name); let index = -1;
+        return { columnNames: names, goToNextRow: () => ++index < rows.length,
+          getValue: column => { if (state.failValue) throw new Error('synthetic-private-path'); return rows[index][names[column]]; },
+          close: () => state.closedResults++ };
+      },
+      close() { if (!this.closed) { db.close(); this.closed = true; } }
+    };
+    state.stores.push(store); return store;
+  } };
+  const source = fs.readFileSync('entry/src/main/ets/platform/storage/HarmonyBookshelfDatabase.ets', 'utf8');
+  const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.CommonJS } }).outputText;
+  const module = { exports: {} };
+  vm.runInNewContext(js, { module, exports: module.exports, require: name =>
+    name === '@kit.ArkData' ? { relationalStore: kit } : name === '@kit.AbilityKit' ? {} :
+      require(path.resolve(output, 'platform/storage', name)) });
+  const createDatabase = () => {
+    const database = new module.exports.HarmonyBookshelfDatabase();
+    database.initialize({ getApplicationContext: () => ({}) }); return database;
+  };
+  const close = () => state.stores.forEach(store => store.close());
+  t.after(() => {
+    close();
+    assert.equal(path.dirname(directory), parent); assert.match(path.basename(directory), /^bookshelf-/);
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  return { state, createDatabase, close, filename,
+    createRepository: (clock = () => 1000) => new PersistentBookshelfRepository(createDatabase(), clock) };
+}
+
+test('persistent shelf restores ordered public metadata after closing and reopening SQLite', async t => {
+  const f = fixture(t); let now = 100;
+  const shelf = f.createRepository(() => now);
+  await shelf.addBook(book('a')); now = 200; await shelf.addBook(book('b'));
+  await shelf.addBook(book('c'));
+  f.close();
+  const restored = await f.createRepository().listBooks();
+  assert.deepEqual(Array.from(restored, item => item.source.id), ['c', 'b', 'a']);
+  assert.equal(restored[0].source.origin, origin); assert.equal(restored[0].source.hash, 'hash-a');
+  assert.equal(restored[0].source.coverUrl, book().source.coverUrl);
+  assert.equal(restored[0].description, '简介'); assert.equal(restored[0].formatLabel, '');
+  assert.equal(restored[0].hasLocalFile(), false);
+});
+
+test('concurrent duplicate saves and sparse versus enriched results preserve the original file, order and history', async t => {
+  const f = fixture(t), database = f.createDatabase();
+  const shelf = new PersistentBookshelfRepository(database, () => 10);
+  const other = new PersistentBookshelfRepository(database, () => 100);
+  const first = book('a', '');
+  await shelf.addBook(first);
+  const file = new LocalBookFile('/data/books/a.epub', 123);
+  const ready = await shelf.saveLocalFile(first.id, file);
+  await shelf.saveReadingRecord(new ReadingRecord(ready, 0.42, 'epub:chapter-2#p1', 300));
+  await shelf.addBook(book('b'));
+  await Promise.all(Array.from({ length: 8 }, (_, index) => (index % 2 ? shelf : other).addBook(book('a', 'filled-hash'))));
+  f.close();
+  const reopened = f.createRepository(), books = await reopened.listBooks();
+  assert.deepEqual(Array.from(books, item => item.source.id), ['b', 'a']);
+  assert.equal(books[1].id, first.id); assert.equal(books[1].localFile.uri, file.uri);
+  assert.equal(books[1].localFile.size, 123); assert.equal(books[1].hasLocalFile(), true);
+  assert.equal(books[1].source.hash, 'filled-hash');
+  const record = await reopened.getReadingRecord(first.id);
+  assert.equal(record.progress, 0.42); assert.equal(record.locator, 'epub:chapter-2#p1');
+  assert.equal(record.book.localFile.uri, file.uri);
+});
+
+test('reading history persists actual locations, joins current book metadata and rejects unready or demo progress', async t => {
+  const f = fixture(t), shelf = f.createRepository();
+  const first = book('a'), second = book('b');
+  await shelf.addBook(first); await shelf.addBook(second);
+  await assert.rejects(shelf.saveReadingRecord(new ReadingRecord(first, 0.2, 'pdf:2', 100)), { code: 'INVALID_READING_RECORD' });
+  const ready = await shelf.saveLocalFile(first.id, new LocalBookFile('/data/a.pdf', 100));
+  for (const record of [new ReadingRecord(ready, 0.2, 'demo:20', 100), new ReadingRecord(ready, NaN, 'pdf:2', 100),
+    new ReadingRecord(ready, 0.2, '', 100), new ReadingRecord(ready, 0.2, 'pdf:2', NaN)]) {
+    await assert.rejects(shelf.saveReadingRecord(record), { code: 'INVALID_READING_RECORD' });
+  }
+  await shelf.saveReadingRecord(new ReadingRecord(ready, 0.2, 'pdf:2', 100));
+  const readySecond = await shelf.saveLocalFile(second.id, new LocalBookFile('/data/b.epub', 200));
+  await shelf.saveReadingRecord(new ReadingRecord(readySecond, 0.8, 'epub:8', 200));
+  await shelf.saveLocalFile(first.id, new LocalBookFile('/data/replaced-a.pdf', 300));
+  f.close();
+  const reopened = f.createRepository(), history = await reopened.listHistory();
+  assert.deepEqual(Array.from(history, item => item.progress), [0.8, 0.2]);
+  assert.equal(history[1].book.localFile.uri, '/data/replaced-a.pdf');
+  assert.equal(await reopened.getReadingRecord('missing'), undefined);
+});
+
+test('failed writes preserve persisted books, file and history, then allow queued operations to retry', async t => {
+  const f = fixture(t), shelf = f.createRepository();
+  await shelf.addBook(book());
+  const file = new LocalBookFile('/data/a.pdf', 100);
+  const ready = await shelf.saveLocalFile(book().id, file);
+  await shelf.saveReadingRecord(new ReadingRecord(ready, 0.2, 'pdf:2', 100));
+  for (const [sql, operation] of [
+    ['INSERT OR IGNORE', () => shelf.addBook(book('new'))],
+    ['UPDATE shelf_books', () => shelf.saveLocalFile(book().id, new LocalBookFile('/data/other.pdf', 200))],
+    ['INSERT OR REPLACE', () => shelf.saveReadingRecord(new ReadingRecord(ready, 0.9, 'pdf:9', 200))]
+  ]) {
+    f.state.failSql = sql;
+    await assert.rejects(operation(), error => error.code === 'BOOKSHELF_STORAGE' && !error.message.includes('private-path'));
+    f.state.failSql = '';
+    assert.equal((await shelf.listBooks()).length, 1);
+    assert.equal((await shelf.listBooks())[0].localFile.uri, file.uri);
+    assert.equal((await shelf.getReadingRecord(book().id)).progress, 0.2);
+  }
+  await shelf.addBook(book('new')); assert.equal((await shelf.listBooks()).length, 2);
+});
+
+test('database initialization retries safely and rolls back a partial schema without deleting data', async t => {
+  const f = fixture(t), shelf = f.createRepository();
+  f.state.failOpen = true;
+  await assert.rejects(shelf.listBooks(), { code: 'BOOKSHELF_STORAGE' });
+  f.state.failOpen = false; f.state.failSql = 'CREATE TABLE IF NOT EXISTS shelf_history';
+  await assert.rejects(shelf.listBooks(), { code: 'BOOKSHELF_STORAGE' });
+  f.state.failSql = '';
+  await shelf.addBook(book()); assert.equal((await shelf.listBooks()).length, 1);
+  assert.equal(f.state.stores.at(-1).version, 1);
+});
+
+test('unsupported schema and corrupt metadata are reported without clearing the database; result sets always close', async t => {
+  const f = fixture(t), shelf = f.createRepository(); await shelf.addBook(book());
+  f.state.failValue = true;
+  const before = f.state.closedResults;
+  await assert.rejects(shelf.listBooks(), { code: 'BOOKSHELF_STORAGE' });
+  assert.equal(f.state.closedResults, before + 1); f.state.failValue = false;
+  const db = f.state.stores.at(-1).db;
+  db.prepare('UPDATE shelf_books SET metadata = ?').run('{broken');
+  await assert.rejects(shelf.listBooks(), { code: 'BOOKSHELF_DATA' });
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM shelf_books').get().count, 1);
+  db.exec('PRAGMA user_version = 2'); f.close();
+  await assert.rejects(f.createRepository().listBooks(), { code: 'BOOKSHELF_STORAGE' });
+  const reopened = new DatabaseSync(f.filename);
+  try { assert.equal(reopened.prepare('SELECT metadata FROM shelf_books').get().metadata, '{broken'); }
+  finally { reopened.close(); }
+});
+
+test('book snapshots whitelist metadata and reject invalid local file shapes instead of inventing readiness', () => {
+  const selected = book(); selected.unexpectedCredential = 'synthetic-sensitive-value';
+  const encoded = BookSnapshot.encode(selected);
+  assert.equal(encoded.includes('synthetic-sensitive-value'), false);
+  const invalid = JSON.parse(encoded); invalid.localUri = 'https://example.invalid/book';
+  assert.throws(() => BookSnapshot.decode(JSON.stringify(invalid), selected.id), { code: 'BOOKSHELF_DATA' });
+  assert.throws(() => BookSnapshot.decode(encoded, 'different-id'), { code: 'BOOKSHELF_DATA' });
+});
+
+test('home detects existing collections across lists without another collection or scroll revision', async t => {
+  const f = fixture(t), shelf = f.createRepository(); await shelf.addBook(book('1', ''));
+  let writes = 0;
+  const facade = { listBooks: () => shelf.listBooks(), enrichBook: selected => shelf.enrichBook(selected),
+    addBook: async selected => { writes++; await shelf.addBook(selected); } };
+  const home = new HomeViewModel(catalog, facade, account);
+  await home.refreshShelf(); await home.loadSession(); await home.search();
+  assert.equal(home.isCollected(home.results[0]), true);
+  assert.equal(home.isCollected(home.recommendations[0]), true);
+  const revisions = [home.discoveryRevision, home.searchResultRevision];
+  await home.addToShelf(home.results[0]); assert.equal(writes, 0);
+  assert.equal(home.message, '');
+  home.session = { userId: '42' }; await home.loadRecommendations();
+  assert.equal(home.isCollected(home.recommendations[0]), true);
+  await home.signOut(); assert.equal(home.isCollected(book()), true);
+  const before = [home.discoveryRevision, home.searchResultRevision];
+  await home.refreshShelf(); assert.deepEqual([home.discoveryRevision, home.searchResultRevision], before);
+  assert.equal(revisions[1], 1);
+});
+
+test('a detail save becomes collected on home refresh and remains collected after repository recreation', async t => {
+  const f = fixture(t), shelf = f.createRepository(), home = new HomeViewModel(catalog, shelf, account);
+  await home.refreshShelf(); assert.equal(home.isCollected(book()), false);
+  const details = new BookDetailsViewModel(catalog, shelf); await details.open(book()); await details.save();
+  await home.refreshShelf(); assert.equal(home.isCollected(book()), true);
+  const sparseDetails = new BookDetailsViewModel(catalog, shelf);
+  await sparseDetails.open(book('1', '')); assert.equal(sparseDetails.saved, true);
+  f.close();
+  const restored = new HomeViewModel(catalog, f.createRepository(), account);
+  await restored.refreshShelf(); assert.equal(restored.isCollected(book()), true);
+});
+
+test('collection read or write failures never report success or mark a book collected and remain retryable', async () => {
+  const storage = new MemoryBookshelfRepository(); let failRead = true, failWrite = false, writes = 0;
+  const shelf = { listBooks: async () => { if (failRead) throw new Error('synthetic-failure'); return storage.listBooks(); },
+    addBook: async selected => { writes++; if (failWrite) throw new Error('synthetic-failure'); await storage.addBook(selected); } };
+  const home = new HomeViewModel(catalog, shelf, account);
+  await home.addToShelf(book()); assert.equal(writes, 0); assert.equal(home.shelfReady, false);
+  assert.match(home.shelfMessage, /重试/); assert.equal(home.message, ''); assert.equal(home.isCollected(book()), false);
+  failRead = false; await home.refreshShelf(); failWrite = true;
+  await home.addToShelf(book()); assert.match(home.message, /失败/); assert.equal(home.messageExpiresAt, 0);
+  assert.equal(home.isCollected(book()), false);
+  failWrite = false; await home.addToShelf(book()); assert.equal(home.isCollected(book()), true);
+  await home.addToShelf(book()); assert.equal(writes, 2);
+});
+
+test('late shelf reads cannot clear a new collection or override a newer refresh', async () => {
+  const pending = deferred(); let reads = 0, adds = 0;
+  const home = new HomeViewModel(catalog, { listBooks: () => ++reads === 1 ? Promise.resolve([]) :
+    pending.promise, addBook: async () => { adds++; } }, account);
+  await home.refreshShelf();
+  const stale = home.refreshShelf(); await home.addToShelf(book());
+  pending.resolve([]); await stale; assert.equal(home.isCollected(book()), true); assert.equal(adds, 1);
+  const first = deferred(), second = deferred(); reads = 0;
+  const another = new HomeViewModel(catalog, { listBooks: () => ++reads === 1 ? first.promise : second.promise }, account);
+  const old = another.refreshShelf(), latest = another.refreshShelf();
+  second.resolve([book()]); await latest; first.reject(new Error('synthetic-failure')); await old;
+  assert.equal(another.shelfReady, true); assert.equal(another.isCollected(book()), true); assert.equal(another.shelfMessage, '');
+});
+
+test('native composition repository injection keeps collections independent of account logout', async t => {
+  const f = fixture(t), shelf = f.createRepository();
+  const app = new AppContainer(undefined, origin, new MemorySessionVault(), undefined, shelf);
+  assert.equal(app.bookshelf, shelf); await app.bookshelf.addBook(book());
+  await app.account.signOut(); f.close();
+  assert.equal((await f.createRepository().listBooks()).length, 1);
+});
+
+test('collection order survives clock rollback and duplicate enrichment without changing the original ordinal', async t => {
+  const f = fixture(t); let now = 2000;
+  const shelf = f.createRepository(() => now);
+  await shelf.addBook(sparseBook('a')); now = 1000; await shelf.addBook(book('b')); await shelf.addBook(book('c'));
+  const before = f.state.stores.at(-1).db.prepare('SELECT rowid, collected_at FROM shelf_books WHERE collection_key = ?').get('remote:a');
+  now = 5000; await shelf.addBook(completeBook('a'));
+  f.close();
+  const restored = await f.createRepository().listBooks();
+  assert.deepEqual(Array.from(restored, item => item.source.id), ['c', 'b', 'a']);
+  const after = f.state.stores.at(-1).db.prepare('SELECT rowid, collected_at FROM shelf_books WHERE collection_key = ?').get('remote:a');
+  assert.deepEqual(after, before);
+});
+
+test('snapshot limits count UTF-8, JSON escaping and duplicated key columns before writing', () => {
+  const selected = description => new Book('size', 'Title', 'Author', BookFormat.EPUB, description, '', false);
+  assert.doesNotThrow(() => BookSnapshot.encode(selected('a'.repeat(400000))));
+  for (const text of ['中'.repeat(400000), '😀'.repeat(300000), '"'.repeat(600000), '\ud800'.repeat(200000)]) {
+    assert.throws(() => BookSnapshot.encode(selected(text)), { code: 'BOOK_TOO_LARGE' });
+  }
+  const largeKey = new Book('k'.repeat(400000), 'Title', 'Author', BookFormat.EPUB, '', '', false);
+  assert.ok(Buffer.byteLength(JSON.stringify(new BookSnapshot(largeKey)), 'utf8') < BookSnapshot.MAX_RECORD_BYTES);
+  assert.throws(() => BookSnapshot.encode(largeKey), { code: 'BOOK_TOO_LARGE' });
+});
+
+test('oversized inserts, enrichment and file registration preserve existing rows and history, then allow a retry', async t => {
+  const f = fixture(t), shelf = f.createRepository(), selected = sparseBook();
+  await shelf.addBook(selected);
+  const ready = await shelf.saveLocalFile(selected.id, new LocalBookFile('/data/original.pdf', 123));
+  await shelf.saveReadingRecord(new ReadingRecord(ready, 0.3, 'pdf:3', 100));
+  const db = f.state.stores.at(-1).db;
+  const before = db.prepare('SELECT rowid, * FROM shelf_books').get();
+  const description = '中'.repeat(750000);
+  await assert.rejects(shelf.addBook(completeBook('new', 'new-hash', description)), { code: 'BOOK_TOO_LARGE' });
+  await assert.rejects(shelf.enrichBook(completeBook('1', 'filled', description)), { code: 'BOOK_TOO_LARGE' });
+  await assert.rejects(shelf.saveLocalFile(selected.id, new LocalBookFile('/data/' + 'a'.repeat(600000), 321)),
+    { code: 'BOOK_TOO_LARGE' });
+  const home = new HomeViewModel(catalog, shelf, account);
+  await home.addToShelf(completeBook('new', 'new-hash', description));
+  assert.match(home.message, /信息过大/); assert.equal(home.isCollected(completeBook('new')), false);
+  assert.deepEqual(db.prepare('SELECT rowid, * FROM shelf_books').get(), before);
+  assert.equal((await shelf.getReadingRecord(selected.id)).progress, 0.3);
+  await shelf.enrichBook(completeBook());
+  assert.equal((await shelf.listBooks())[0].source.hash, 'filled-hash');
+  assert.equal((await shelf.listBooks())[0].localFile.uri, '/data/original.pdf');
+});
+
+test('readable legacy snapshots above the new write limit are retained instead of treated as an empty shelf', async t => {
+  const f = fixture(t), shelf = f.createRepository(); await shelf.listBooks();
+  const selected = new Book('legacy', 'Legacy', 'Author', BookFormat.EPUB, '中'.repeat(400000), '', false);
+  const encoded = JSON.stringify(new BookSnapshot(selected));
+  assert.ok(Buffer.byteLength(encoded, 'utf8') > BookSnapshot.MAX_RECORD_BYTES);
+  assert.ok(Buffer.byteLength(encoded, 'utf8') < 2 * 1024 * 1024);
+  f.state.stores.at(-1).db.prepare('INSERT INTO shelf_books VALUES (?, ?, ?, ?)').run(selected.id, selected.collectionKey, encoded, 100);
+  assert.equal((await shelf.listBooks())[0].description.length, 400000);
+});
+
+test('enrichment fills only missing fields and preserves identity, ordinal, file and history across restart', async t => {
+  const f = fixture(t), shelf = f.createRepository(), selected = sparseBook();
+  await shelf.addBook(selected); await shelf.addBook(book('b'));
+  const ready = await shelf.saveLocalFile(selected.id, new LocalBookFile('/data/saved.pdf', 321));
+  await shelf.saveReadingRecord(new ReadingRecord(ready, 0.6, 'pdf:6', 123));
+  const ordinal = f.state.stores.at(-1).db.prepare('SELECT rowid, collected_at FROM shelf_books WHERE book_id = ?').get(selected.id);
+  assert.equal(await shelf.enrichBook(completeBook('missing')), undefined);
+  await shelf.enrichBook(completeBook());
+  await shelf.addBook(completeBook('1', 'different-hash', 'Different description'));
+  const foreign = completeBook(); foreign.source = new RemoteBookSource('https://other.example.invalid', '1', 'foreign-hash');
+  await shelf.enrichBook(foreign);
+  f.close();
+  const restored = await f.createRepository().listBooks(), saved = restored.find(item => item.id === selected.id);
+  assert.equal(restored.length, 2); assert.equal(saved.title, 'Stored title');
+  assert.equal(saved.author, 'Author'); assert.equal(saved.description, 'Full description'); assert.equal(saved.format, BookFormat.PDF);
+  assert.equal(saved.source.hash, 'filled-hash'); assert.equal(saved.source.extension, 'PDF');
+  assert.equal(saved.source.coverUrl, completeBook().source.coverUrl); assert.equal(saved.source.origin, origin);
+  assert.equal(saved.localFile.uri, '/data/saved.pdf'); assert.equal(saved.localFile.size, 321);
+  assert.deepEqual(f.state.stores.at(-1).db.prepare('SELECT rowid, collected_at FROM shelf_books WHERE book_id = ?').get(selected.id), ordinal);
+  const record = await f.createRepository().getReadingRecord(selected.id);
+  assert.equal(record.locator, 'pdf:6'); assert.equal(record.progress, 0.6);
+  assert.equal(new AppContainer(undefined, origin).api.bookPath(saved), '/eapi/book/1/filled-hash');
+});
+
+test('popular, personal recommendations and search automatically repair an already collected sparse book', async t => {
+  const f = fixture(t), shelf = f.createRepository();
+  for (const route of ['popular', 'recommended', 'search']) {
+    const selected = sparseBook(route); await shelf.addBook(selected);
+    const complete = completeBook(route);
+    const home = new HomeViewModel({ getPopular: async () => [complete], getRecommended: async () => [complete],
+      search: async () => [complete] }, shelf, account);
+    if (route === 'recommended') home.session = { userId: '42' };
+    if (route === 'search') await home.search(); else await home.loadRecommendations();
+    assert.equal(home.isCollected(complete), true); assert.equal(home.shelfMessage, '');
+    const stored = (await shelf.listBooks()).find(item => item.collectionKey === selected.collectionKey);
+    assert.equal(stored.id, selected.id); assert.equal(stored.source.hash, 'filled-hash');
+    const count = (await shelf.listBooks()).length, revisions = [home.discoveryRevision, home.searchResultRevision];
+    await home.addToShelf(complete);
+    assert.equal((await shelf.listBooks()).length, count); assert.equal(home.message, '');
+    assert.deepEqual([home.discoveryRevision, home.searchResultRevision], revisions);
+  }
+});
+
+test('metadata write failures keep successful discovery visible and are retried through shelf refresh', async t => {
+  const f = fixture(t), shelf = f.createRepository(); await shelf.addBook(sparseBook());
+  const home = new HomeViewModel({ getPopular: async () => [completeBook()] }, shelf, account);
+  f.state.failSql = 'UPDATE shelf_books'; await home.loadRecommendations();
+  assert.equal(home.recommendationState, RecommendationState.Ready); assert.equal(home.recommendations.length, 1);
+  assert.equal(home.shelfReady, true); assert.equal(home.isCollected(completeBook()), true); assert.match(home.shelfMessage, /更新失败/);
+  assert.equal((await shelf.listBooks())[0].source.hash, '');
+  f.state.failSql = ''; await home.refreshShelf();
+  assert.equal(home.shelfMessage, ''); assert.equal((await shelf.listBooks())[0].source.hash, 'filled-hash');
+});
+
+test('details repair both incoming source metadata and full description after the request completes', async t => {
+  const f = fixture(t), shelf = f.createRepository(); await shelf.addBook(sparseBook());
+  const content = deferred();
+  const details = new BookDetailsViewModel({ getDetails: selected => selected.source.id === '1' ?
+    content.promise : Promise.resolve(new BookDetails(selected)) }, shelf);
+  const opening = details.open(sparseBook('1', 'filled-hash'));
+  content.resolve(new BookDetails(completeBook())); await opening;
+  assert.equal(details.saved, true); assert.equal(details.shelfReady, true); assert.equal(details.shelfMessage, '');
+  const stored = (await shelf.listBooks())[0];
+  assert.equal(stored.source.hash, 'filled-hash'); assert.equal(stored.description, 'Full description');
+  assert.equal(stored.id, sparseBook().id);
+  f.state.failSql = 'UPDATE shelf_books'; await shelf.addBook(sparseBook('failed'));
+  await details.open(completeBook('failed')); assert.equal(details.saved, true); assert.equal(details.shelfReady, false);
+  assert.match(details.shelfMessage, /更新失败/);
+  f.state.failSql = ''; await details.refreshShelf(); assert.equal(details.shelfReady, true); assert.equal(details.shelfMessage, '');
+});
+
+test('late detail enrichment failures do not overwrite the next selection', async () => {
+  const pending = deferred(), started = deferred();
+  const storage = new MemoryBookshelfRepository([sparseBook('a')]);
+  const shelf = { listBooks: () => storage.listBooks(), enrichBook: () => { started.resolve(); return pending.promise; } };
+  const details = new BookDetailsViewModel({ getDetails: async selected => new BookDetails(selected) }, shelf);
+  const old = details.open(completeBook('a')); await started.promise;
+  await details.open(completeBook('b')); pending.reject(new Error('synthetic-failure')); await old;
+  assert.equal(details.book.source.id, 'b'); assert.equal(details.saved, false); assert.equal(details.shelfReady, true);
+  assert.equal(details.shelfMessage, '');
+});
+
+test('concurrent metadata enrichment and file registration preserve each other in both execution orders', async t => {
+  const f = fixture(t), database = f.createDatabase(), shelf = new PersistentBookshelfRepository(database);
+  for (const first of ['metadata', 'file']) {
+    const selected = sparseBook(first); await shelf.addBook(selected);
+    await shelf.saveLocalFile(selected.id, new LocalBookFile('/data/old.pdf', 100));
+    const reached = deferred(), resume = deferred(); let paused = false;
+    const delayed = new PersistentBookshelfRepository({ query: (sql, args) => database.query(sql, args),
+      execute: async (sql, args) => {
+        if (!paused && sql.startsWith('UPDATE shelf_books')) { paused = true; reached.resolve(); await resume.promise; }
+        await database.execute(sql, args);
+      } });
+    const file = new LocalBookFile('/data/new.pdf', 200);
+    const pending = first === 'metadata' ? delayed.enrichBook(completeBook(first)) : delayed.saveLocalFile(selected.id, file);
+    await reached.promise;
+    if (first === 'metadata') await shelf.saveLocalFile(selected.id, file); else await shelf.enrichBook(completeBook(first));
+    resume.resolve(); await pending;
+    const stored = (await shelf.listBooks()).find(item => item.id === selected.id);
+    assert.equal(stored.localFile.uri, file.uri); assert.equal(stored.localFile.size, file.size);
+    assert.equal(stored.source.hash, 'filled-hash'); assert.equal(stored.description, 'Full description');
+  }
+});
