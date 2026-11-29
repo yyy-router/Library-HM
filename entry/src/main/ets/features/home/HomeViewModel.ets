@@ -70,6 +70,7 @@ export class HomeViewModel {
       if (version !== this.recommendationVersion) return;
       this.recommendations = books;
       this.recommendationState = RecommendationState.Ready;
+      await this.refreshShelf();
     } catch (error) {
       if (version !== this.recommendationVersion) return;
       if (personalized && error instanceof AppError && error.code === 'AUTH_REQUIRED') {
@@ -111,6 +112,7 @@ export class HomeViewModel {
       this.results = results;
       this.searchResultRevision++;
       this.searched = true;
+      await this.refreshShelf();
     } catch (error) {
       if (version === this.searchVersion) {
         if (error instanceof AppError && error.code === 'AUTH_REQUIRED') {
@@ -182,8 +184,8 @@ export class HomeViewModel {
       this.shelfLoading = false;
       this.collectedBookKeys = [...this.collectedBookKeys, book.collectionKey];
       this.showMessage('已收藏到书架，下载后即可阅读。', true);
-    } catch {
-      this.showMessage('加入书架失败。');
+    } catch (error) {
+      this.showMessage(error instanceof AppError ? error.message : '加入书架失败。');
     } finally {
       this.busy = false;
     }
@@ -200,6 +202,15 @@ export class HomeViewModel {
       if (version !== this.shelfVersion) return;
       this.collectedBookKeys = books.map((book: Book) => book.collectionKey);
       this.shelfReady = true;
+      try {
+        for (const candidate of [...this.recommendations, ...this.results]) {
+          if (version !== this.shelfVersion) return;
+          const original = books.find((item: Book) => item.collectionKey === candidate.collectionKey);
+          if (original && original.fillMissingMetadata(candidate) !== original) await this.bookshelf.enrichBook(candidate);
+        }
+      } catch {
+        if (version === this.shelfVersion) this.shelfMessage = '收藏信息更新失败，请重试。';
+      }
     } catch {
       if (version !== this.shelfVersion) return;
       this.shelfReady = false;

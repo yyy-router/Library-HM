@@ -21,6 +21,7 @@ export class BookDetailsViewModel {
   shelfMessageExpiresAt: number = 0;
   shelfMessageRevision: number = 0;
   private version: number = 0;
+  private storedBook: Book | undefined = undefined;
   private readonly catalog: BookCatalogRepository;
   private readonly bookshelf: BookshelfRepository;
   private readonly cache: Map<string, CachedDetails> = new Map<string, CachedDetails>();
@@ -37,7 +38,7 @@ export class BookDetailsViewModel {
   }
 
   async open(book: Book): Promise<void> {
-    this.version++;
+    const version = ++this.version;
     const cached = this.cachedDetails(book);
     this.book = cached ? cached.book : book;
     this.details = cached;
@@ -45,15 +46,18 @@ export class BookDetailsViewModel {
     this.message = '';
     this.requiresLogin = false;
     this.saved = false;
+    this.storedBook = undefined;
     this.shelfReady = false;
     this.shelfLoading = false;
     this.saving = false;
     this.showShelfMessage('');
     await Promise.all([cached ? Promise.resolve() : this.loadDetails(), this.refreshShelf()]);
+    if (version === this.version && this.shelfReady) await this.enrichStoredBook();
   }
 
   close(): void {
     this.version++;
+    this.storedBook = undefined;
     this.loading = false;
     this.shelfLoading = false;
     this.saving = false;
@@ -116,14 +120,33 @@ export class BookDetailsViewModel {
     try {
       const books = await this.bookshelf.listBooks();
       if (version !== this.version) return;
-      this.saved = books.some((item: Book) => item.collectionKey === collectionKey);
+      this.storedBook = books.find((item: Book) => item.collectionKey === collectionKey);
+      this.saved = this.storedBook !== undefined;
       this.shelfReady = true;
+      await this.enrichStoredBook();
     } catch {
       if (version !== this.version) return;
       this.shelfReady = false;
       this.showShelfMessage('暂时无法读取收藏状态，请重试。');
     } finally {
       if (version === this.version) this.shelfLoading = false;
+    }
+  }
+
+  private async enrichStoredBook(): Promise<void> {
+    const stored = this.storedBook;
+    const book = this.book;
+    const version = this.version;
+    if (!stored || stored.fillMissingMetadata(book) === stored) return;
+    try {
+      const updated = await this.bookshelf.enrichBook(book);
+      if (version !== this.version) return;
+      this.storedBook = updated;
+      this.saved = updated !== undefined;
+    } catch {
+      if (version !== this.version) return;
+      this.shelfReady = false;
+      this.showShelfMessage('收藏信息更新失败，请重试。');
     }
   }
 
@@ -138,8 +161,8 @@ export class BookDetailsViewModel {
       if (version !== this.version) return;
       this.saved = true;
       this.showShelfMessage('已收藏到书架，下载后即可阅读。', true);
-    } catch {
-      if (version === this.version) this.showShelfMessage('收藏失败，请重试。');
+    } catch (error) {
+      if (version === this.version) this.showShelfMessage(error instanceof AppError ? error.message : '收藏失败，请重试。');
     } finally {
       if (version === this.version) this.saving = false;
     }

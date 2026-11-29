@@ -11,7 +11,7 @@ const load = file => require(path.join(output, file));
 const { PersistentBookshelfRepository } = load('data/local/PersistentBookshelfRepository.js');
 const { BookSnapshot } = load('data/local/BookSnapshot.js');
 const { MemoryBookshelfRepository } = load('data/local/MemoryBookshelfRepository.js');
-const { HomeViewModel } = load('features/home/HomeViewModel.js');
+const { HomeViewModel, RecommendationState } = load('features/home/HomeViewModel.js');
 const { BookDetailsViewModel } = load('features/details/BookDetailsViewModel.js');
 const { BookDetails } = load('domain/model/BookDetails.js');
 const { Book, BookFormat } = load('domain/model/Book.js');
@@ -27,6 +27,11 @@ const book = (id = '1', hash = 'hash-a') => new Book(`remote:${id}:${hash}`, '�
 const catalog = { getPopular: async () => [book()], getRecommended: async () => [book()],
   search: async () => [book()], getDetails: async selected => new BookDetails(selected) };
 const account = { getSession: async () => undefined, signOut: async () => {} };
+const sparseBook = (id = '1', hash = '') => new Book(`remote:${id}:${hash}`, 'Stored title', '', BookFormat.Unknown,
+  '', '', false, '', 0.75, '#E8EEE7', undefined, new RemoteBookSource(origin, id, hash));
+const completeBook = (id = '1', hash = 'filled-hash', description = 'Full description') =>
+  new Book(`remote:${id}:${hash}`, 'Incoming title', 'Author', BookFormat.PDF, description, '', false,
+    '', 0.75, '#E8EEE7', undefined, new RemoteBookSource(origin, id, hash, 'https://covers.example.invalid/full.jpg', 'PDF'));
 function deferred() {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
@@ -116,6 +121,7 @@ test('concurrent duplicate saves and sparse versus enriched results preserve the
   assert.deepEqual(Array.from(books, item => item.source.id), ['b', 'a']);
   assert.equal(books[1].id, first.id); assert.equal(books[1].localFile.uri, file.uri);
   assert.equal(books[1].localFile.size, 123); assert.equal(books[1].hasLocalFile(), true);
+  assert.equal(books[1].source.hash, 'filled-hash');
   const record = await reopened.getReadingRecord(first.id);
   assert.equal(record.progress, 0.42); assert.equal(record.locator, 'epub:chapter-2#p1');
   assert.equal(record.book.localFile.uri, file.uri);
@@ -200,10 +206,11 @@ test('book snapshots whitelist metadata and reject invalid local file shapes ins
   assert.throws(() => BookSnapshot.decode(encoded, 'different-id'), { code: 'BOOKSHELF_DATA' });
 });
 
-test('home detects existing collections across popular, recommendations and search without another write or scroll revision', async t => {
+test('home detects existing collections across lists without another collection or scroll revision', async t => {
   const f = fixture(t), shelf = f.createRepository(); await shelf.addBook(book('1', ''));
   let writes = 0;
-  const facade = { listBooks: () => shelf.listBooks(), addBook: async selected => { writes++; await shelf.addBook(selected); } };
+  const facade = { listBooks: () => shelf.listBooks(), enrichBook: selected => shelf.enrichBook(selected),
+    addBook: async selected => { writes++; await shelf.addBook(selected); } };
   const home = new HomeViewModel(catalog, facade, account);
   await home.refreshShelf(); await home.loadSession(); await home.search();
   assert.equal(home.isCollected(home.results[0]), true);
@@ -267,6 +274,19 @@ test('native composition repository injection keeps collections independent of a
   assert.equal((await f.createRepository().listBooks()).length, 1);
 });
 
+test('collection order survives clock rollback and duplicate enrichment without changing the original ordinal', async t => {
+  const f = fixture(t); let now = 2000;
+  const shelf = f.createRepository(() => now);
+  await shelf.addBook(sparseBook('a')); now = 1000; await shelf.addBook(book('b')); await shelf.addBook(book('c'));
+  const before = f.state.stores.at(-1).db.prepare('SELECT rowid, collected_at FROM shelf_books WHERE collection_key = ?').get('remote:a');
+  now = 5000; await shelf.addBook(completeBook('a'));
+  f.close();
+  const restored = await f.createRepository().listBooks();
+  assert.deepEqual(Array.from(restored, item => item.source.id), ['c', 'b', 'a']);
+  const after = f.state.stores.at(-1).db.prepare('SELECT rowid, collected_at FROM shelf_books WHERE collection_key = ?').get('remote:a');
+  assert.deepEqual(after, before);
+});
+
 test('snapshot limits count UTF-8, JSON escaping and duplicated key columns before writing', () => {
   const selected = description => new Book('size', 'Title', 'Author', BookFormat.EPUB, description, '', false);
   assert.doesNotThrow(() => BookSnapshot.encode(selected('a'.repeat(400000))));
@@ -276,6 +296,28 @@ test('snapshot limits count UTF-8, JSON escaping and duplicated key columns befo
   const largeKey = new Book('k'.repeat(400000), 'Title', 'Author', BookFormat.EPUB, '', '', false);
   assert.ok(Buffer.byteLength(JSON.stringify(new BookSnapshot(largeKey)), 'utf8') < BookSnapshot.MAX_RECORD_BYTES);
   assert.throws(() => BookSnapshot.encode(largeKey), { code: 'BOOK_TOO_LARGE' });
+});
+
+test('oversized inserts, enrichment and file registration preserve existing rows and history, then allow a retry', async t => {
+  const f = fixture(t), shelf = f.createRepository(), selected = sparseBook();
+  await shelf.addBook(selected);
+  const ready = await shelf.saveLocalFile(selected.id, new LocalBookFile('/data/original.pdf', 123));
+  await shelf.saveReadingRecord(new ReadingRecord(ready, 0.3, 'pdf:3', 100));
+  const db = f.state.stores.at(-1).db;
+  const before = db.prepare('SELECT rowid, * FROM shelf_books').get();
+  const description = '中'.repeat(750000);
+  await assert.rejects(shelf.addBook(completeBook('new', 'new-hash', description)), { code: 'BOOK_TOO_LARGE' });
+  await assert.rejects(shelf.enrichBook(completeBook('1', 'filled', description)), { code: 'BOOK_TOO_LARGE' });
+  await assert.rejects(shelf.saveLocalFile(selected.id, new LocalBookFile('/data/' + 'a'.repeat(600000), 321)),
+    { code: 'BOOK_TOO_LARGE' });
+  const home = new HomeViewModel(catalog, shelf, account);
+  await home.addToShelf(completeBook('new', 'new-hash', description));
+  assert.match(home.message, /信息过大/); assert.equal(home.isCollected(completeBook('new')), false);
+  assert.deepEqual(db.prepare('SELECT rowid, * FROM shelf_books').get(), before);
+  assert.equal((await shelf.getReadingRecord(selected.id)).progress, 0.3);
+  await shelf.enrichBook(completeBook());
+  assert.equal((await shelf.listBooks())[0].source.hash, 'filled-hash');
+  assert.equal((await shelf.listBooks())[0].localFile.uri, '/data/original.pdf');
 });
 
 test('readable legacy snapshots above the new write limit are retained instead of treated as an empty shelf', async t => {
@@ -288,15 +330,106 @@ test('readable legacy snapshots above the new write limit are retained instead o
   assert.equal((await shelf.listBooks())[0].description.length, 400000);
 });
 
-test('collection order survives clock rollback and duplicate enrichment without changing the original ordinal', async t => {
-  const f = fixture(t); let now = 2000;
-  const shelf = f.createRepository(() => now);
-  await shelf.addBook(book('a', '')); now = 1000; await shelf.addBook(book('b')); await shelf.addBook(book('c'));
-  const before = f.state.stores.at(-1).db.prepare('SELECT rowid, collected_at FROM shelf_books WHERE collection_key = ?').get('remote:a');
-  now = 5000; await shelf.addBook(book('a', 'filled-hash'));
+test('enrichment fills only missing fields and preserves identity, ordinal, file and history across restart', async t => {
+  const f = fixture(t), shelf = f.createRepository(), selected = sparseBook();
+  await shelf.addBook(selected); await shelf.addBook(book('b'));
+  const ready = await shelf.saveLocalFile(selected.id, new LocalBookFile('/data/saved.pdf', 321));
+  await shelf.saveReadingRecord(new ReadingRecord(ready, 0.6, 'pdf:6', 123));
+  const ordinal = f.state.stores.at(-1).db.prepare('SELECT rowid, collected_at FROM shelf_books WHERE book_id = ?').get(selected.id);
+  assert.equal(await shelf.enrichBook(completeBook('missing')), undefined);
+  await shelf.enrichBook(completeBook());
+  await shelf.addBook(completeBook('1', 'different-hash', 'Different description'));
+  const foreign = completeBook(); foreign.source = new RemoteBookSource('https://other.example.invalid', '1', 'foreign-hash');
+  await shelf.enrichBook(foreign);
   f.close();
-  const restored = await f.createRepository().listBooks();
-  assert.deepEqual(Array.from(restored, item => item.source.id), ['c', 'b', 'a']);
-  const after = f.state.stores.at(-1).db.prepare('SELECT rowid, collected_at FROM shelf_books WHERE collection_key = ?').get('remote:a');
-  assert.deepEqual(after, before);
+  const restored = await f.createRepository().listBooks(), saved = restored.find(item => item.id === selected.id);
+  assert.equal(restored.length, 2); assert.equal(saved.title, 'Stored title');
+  assert.equal(saved.author, 'Author'); assert.equal(saved.description, 'Full description'); assert.equal(saved.format, BookFormat.PDF);
+  assert.equal(saved.source.hash, 'filled-hash'); assert.equal(saved.source.extension, 'PDF');
+  assert.equal(saved.source.coverUrl, completeBook().source.coverUrl); assert.equal(saved.source.origin, origin);
+  assert.equal(saved.localFile.uri, '/data/saved.pdf'); assert.equal(saved.localFile.size, 321);
+  assert.deepEqual(f.state.stores.at(-1).db.prepare('SELECT rowid, collected_at FROM shelf_books WHERE book_id = ?').get(selected.id), ordinal);
+  const record = await f.createRepository().getReadingRecord(selected.id);
+  assert.equal(record.locator, 'pdf:6'); assert.equal(record.progress, 0.6);
+  assert.equal(new AppContainer(undefined, origin).api.bookPath(saved), '/eapi/book/1/filled-hash');
+});
+
+test('popular, personal recommendations and search automatically repair an already collected sparse book', async t => {
+  const f = fixture(t), shelf = f.createRepository();
+  for (const route of ['popular', 'recommended', 'search']) {
+    const selected = sparseBook(route); await shelf.addBook(selected);
+    const complete = completeBook(route);
+    const home = new HomeViewModel({ getPopular: async () => [complete], getRecommended: async () => [complete],
+      search: async () => [complete] }, shelf, account);
+    if (route === 'recommended') home.session = { userId: '42' };
+    if (route === 'search') await home.search(); else await home.loadRecommendations();
+    assert.equal(home.isCollected(complete), true); assert.equal(home.shelfMessage, '');
+    const stored = (await shelf.listBooks()).find(item => item.collectionKey === selected.collectionKey);
+    assert.equal(stored.id, selected.id); assert.equal(stored.source.hash, 'filled-hash');
+    const count = (await shelf.listBooks()).length, revisions = [home.discoveryRevision, home.searchResultRevision];
+    await home.addToShelf(complete);
+    assert.equal((await shelf.listBooks()).length, count); assert.equal(home.message, '');
+    assert.deepEqual([home.discoveryRevision, home.searchResultRevision], revisions);
+  }
+});
+
+test('metadata write failures keep successful discovery visible and are retried through shelf refresh', async t => {
+  const f = fixture(t), shelf = f.createRepository(); await shelf.addBook(sparseBook());
+  const home = new HomeViewModel({ getPopular: async () => [completeBook()] }, shelf, account);
+  f.state.failSql = 'UPDATE shelf_books'; await home.loadRecommendations();
+  assert.equal(home.recommendationState, RecommendationState.Ready); assert.equal(home.recommendations.length, 1);
+  assert.equal(home.shelfReady, true); assert.equal(home.isCollected(completeBook()), true); assert.match(home.shelfMessage, /更新失败/);
+  assert.equal((await shelf.listBooks())[0].source.hash, '');
+  f.state.failSql = ''; await home.refreshShelf();
+  assert.equal(home.shelfMessage, ''); assert.equal((await shelf.listBooks())[0].source.hash, 'filled-hash');
+});
+
+test('details repair both incoming source metadata and full description after the request completes', async t => {
+  const f = fixture(t), shelf = f.createRepository(); await shelf.addBook(sparseBook());
+  const content = deferred();
+  const details = new BookDetailsViewModel({ getDetails: selected => selected.source.id === '1' ?
+    content.promise : Promise.resolve(new BookDetails(selected)) }, shelf);
+  const opening = details.open(sparseBook('1', 'filled-hash'));
+  content.resolve(new BookDetails(completeBook())); await opening;
+  assert.equal(details.saved, true); assert.equal(details.shelfReady, true); assert.equal(details.shelfMessage, '');
+  const stored = (await shelf.listBooks())[0];
+  assert.equal(stored.source.hash, 'filled-hash'); assert.equal(stored.description, 'Full description');
+  assert.equal(stored.id, sparseBook().id);
+  f.state.failSql = 'UPDATE shelf_books'; await shelf.addBook(sparseBook('failed'));
+  await details.open(completeBook('failed')); assert.equal(details.saved, true); assert.equal(details.shelfReady, false);
+  assert.match(details.shelfMessage, /更新失败/);
+  f.state.failSql = ''; await details.refreshShelf(); assert.equal(details.shelfReady, true); assert.equal(details.shelfMessage, '');
+});
+
+test('late detail enrichment failures do not overwrite the next selection', async () => {
+  const pending = deferred(), started = deferred();
+  const storage = new MemoryBookshelfRepository([sparseBook('a')]);
+  const shelf = { listBooks: () => storage.listBooks(), enrichBook: () => { started.resolve(); return pending.promise; } };
+  const details = new BookDetailsViewModel({ getDetails: async selected => new BookDetails(selected) }, shelf);
+  const old = details.open(completeBook('a')); await started.promise;
+  await details.open(completeBook('b')); pending.reject(new Error('synthetic-failure')); await old;
+  assert.equal(details.book.source.id, 'b'); assert.equal(details.saved, false); assert.equal(details.shelfReady, true);
+  assert.equal(details.shelfMessage, '');
+});
+
+test('concurrent metadata enrichment and file registration preserve each other in both execution orders', async t => {
+  const f = fixture(t), database = f.createDatabase(), shelf = new PersistentBookshelfRepository(database);
+  for (const first of ['metadata', 'file']) {
+    const selected = sparseBook(first); await shelf.addBook(selected);
+    await shelf.saveLocalFile(selected.id, new LocalBookFile('/data/old.pdf', 100));
+    const reached = deferred(), resume = deferred(); let paused = false;
+    const delayed = new PersistentBookshelfRepository({ query: (sql, args) => database.query(sql, args),
+      execute: async (sql, args) => {
+        if (!paused && sql.startsWith('UPDATE shelf_books')) { paused = true; reached.resolve(); await resume.promise; }
+        await database.execute(sql, args);
+      } });
+    const file = new LocalBookFile('/data/new.pdf', 200);
+    const pending = first === 'metadata' ? delayed.enrichBook(completeBook(first)) : delayed.saveLocalFile(selected.id, file);
+    await reached.promise;
+    if (first === 'metadata') await shelf.saveLocalFile(selected.id, file); else await shelf.enrichBook(completeBook(first));
+    resume.resolve(); await pending;
+    const stored = (await shelf.listBooks()).find(item => item.id === selected.id);
+    assert.equal(stored.localFile.uri, file.uri); assert.equal(stored.localFile.size, file.size);
+    assert.equal(stored.source.hash, 'filled-hash'); assert.equal(stored.description, 'Full description');
+  }
 });
