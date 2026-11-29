@@ -287,3 +287,16 @@ test('readable legacy snapshots above the new write limit are retained instead o
   f.state.stores.at(-1).db.prepare('INSERT INTO shelf_books VALUES (?, ?, ?, ?)').run(selected.id, selected.collectionKey, encoded, 100);
   assert.equal((await shelf.listBooks())[0].description.length, 400000);
 });
+
+test('collection order survives clock rollback and duplicate enrichment without changing the original ordinal', async t => {
+  const f = fixture(t); let now = 2000;
+  const shelf = f.createRepository(() => now);
+  await shelf.addBook(book('a', '')); now = 1000; await shelf.addBook(book('b')); await shelf.addBook(book('c'));
+  const before = f.state.stores.at(-1).db.prepare('SELECT rowid, collected_at FROM shelf_books WHERE collection_key = ?').get('remote:a');
+  now = 5000; await shelf.addBook(book('a', 'filled-hash'));
+  f.close();
+  const restored = await f.createRepository().listBooks();
+  assert.deepEqual(Array.from(restored, item => item.source.id), ['c', 'b', 'a']);
+  const after = f.state.stores.at(-1).db.prepare('SELECT rowid, collected_at FROM shelf_books WHERE collection_key = ?').get('remote:a');
+  assert.deepEqual(after, before);
+});

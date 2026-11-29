@@ -17,7 +17,7 @@ export class PersistentBookshelfRepository implements BookshelfRepository {
 
   listBooks(): Promise<Book[]> {
     return this.run(async () => {
-      const rows = await this.database.query('SELECT book_id, metadata FROM shelf_books ORDER BY collected_at DESC, rowid DESC', []);
+      const rows = await this.database.query('SELECT book_id, metadata FROM shelf_books ORDER BY rowid DESC', []);
       return rows.map((row: DatabaseRow) => this.decodeBook(row));
     });
   }
