@@ -1,0 +1,68 @@
+import { AppError } from '../../core/error/AppError';
+import { Book, BookFormat } from '../../domain/model/Book';
+import { LocalBookFile } from '../../domain/model/LocalBookFile';
+import { RemoteBookSource } from '../../domain/model/RemoteBookSource';
+
+interface FileSnapshot { uri: string; size: number; }
+interface SourceSnapshot { origin: string; id: string; hash: string; coverUrl: string; extension: string; }
+
+// 明确列出允许落盘的公开书目字段，不序列化整个运行时对象。
+export class BookSnapshot {
+  id: string;
+  title: string;
+  author: string;
+  format: BookFormat;
+  description: string;
+  localUri: string;
+  isDemo: boolean;
+  coverAsset: string;
+  coverAspectRatio: number;
+  coverBackground: string;
+  localFile?: FileSnapshot;
+  source?: SourceSnapshot;
+
+  constructor(book: Book) {
+    this.id = book.id; this.title = book.title; this.author = book.author; this.format = book.format;
+    this.description = book.description; this.localUri = book.localUri; this.isDemo = book.isDemo;
+    this.coverAsset = book.coverAsset; this.coverAspectRatio = book.coverAspectRatio;
+    this.coverBackground = book.coverBackground;
+    if (book.localFile) this.localFile = { uri: book.localFile.uri, size: book.localFile.size };
+    if (book.source) this.source = { origin: book.source.origin, id: book.source.id, hash: book.source.hash,
+      coverUrl: book.source.coverUrl, extension: book.source.extension };
+  }
+
+  static encode(book: Book): string {
+    const encoded = JSON.stringify(new BookSnapshot(book));
+    BookSnapshot.decode(encoded, book.id);
+    return encoded;
+  }
+
+  static decode(encoded: string, expectedId: string): Book {
+    try {
+      const value = JSON.parse(encoded) as BookSnapshot;
+      if (!value || !expectedId || value.id !== expectedId || typeof value.title !== 'string' || !value.title.trim() ||
+        typeof value.author !== 'string' || typeof value.description !== 'string' || typeof value.isDemo !== 'boolean' ||
+        typeof value.localUri !== 'string' || typeof value.coverAsset !== 'string' ||
+        typeof value.coverBackground !== 'string' || !Number.isFinite(value.coverAspectRatio) || value.coverAspectRatio <= 0 ||
+        (value.format !== BookFormat.EPUB && value.format !== BookFormat.PDF && value.format !== BookFormat.Unknown)) {
+        throw new Error('Invalid metadata');
+      }
+      let file: LocalBookFile | undefined = undefined;
+      if (value.localFile) {
+        file = new LocalBookFile(value.localFile.uri, value.localFile.size);
+        if (!file.isValid() || file.uri !== value.localUri || value.isDemo) throw new Error('Invalid local file');
+      } else if (value.localUri) throw new Error('Missing local file metadata');
+      let source: RemoteBookSource | undefined = undefined;
+      if (value.source) {
+        const item = value.source;
+        if (typeof item.origin !== 'string' || typeof item.id !== 'string' || typeof item.hash !== 'string' ||
+          typeof item.coverUrl !== 'string' || typeof item.extension !== 'string') throw new Error('Invalid source');
+        source = new RemoteBookSource(item.origin, item.id, item.hash, item.coverUrl, item.extension);
+      }
+      return new Book(value.id, value.title, value.author, value.format, value.description, value.localUri,
+        value.isDemo, value.coverAsset, value.coverAspectRatio, value.coverBackground, file, source);
+    } catch {
+      throw new AppError('BOOKSHELF_DATA', '本地书目数据无法读取，原有数据已保留。');
+    }
+  }
+}

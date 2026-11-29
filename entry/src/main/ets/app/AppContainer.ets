@@ -29,14 +29,15 @@ export class AppContainer {
   readonly covers: CoverImageRepository | undefined;
 
   constructor(transport: HttpTransport = new UnconfiguredHttpTransport(), baseUrl: string = AppConfig.API_BASE_URL,
-    vault: SessionVault = new MemorySessionVault(), imageEncoder?: ImageSourceEncoder) {
+    vault: SessionVault = new MemorySessionVault(), imageEncoder?: ImageSourceEncoder,
+    bookshelf: BookshelfRepository = new MemoryBookshelfRepository()) {
     const config = new HttpConfig();
     config.baseUrl = baseUrl;
     config.headers = { 'accept': 'application/json', 'source': 'android' };
     this.http = new HttpClient(transport, config);
     this.api = new EapiClient(this.http, new EapiSessionStore(vault, baseUrl));
     this.catalog = new EapiBookCatalogRepository(this.api);
-    this.bookshelf = new MemoryBookshelfRepository();
+    this.bookshelf = bookshelf;
     this.account = new EapiAccountRepository(this.api);
     this.importer = new UnavailableFileImporter();
     this.downloader = new UnavailableBookDownloader();

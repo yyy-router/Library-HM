@@ -51,7 +51,7 @@ export class DemoBookshelfRepository implements BookshelfRepository {
   }
 
   async addBook(book: Book): Promise<void> {
-    if (!this.books.some((item: Book) => item.id === book.id)) {
+    if (!this.books.some((item: Book) => item.collectionKey === book.collectionKey)) {
       this.books = [book, ...this.books];
     }
   }

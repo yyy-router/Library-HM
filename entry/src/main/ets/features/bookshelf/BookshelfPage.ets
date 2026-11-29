@@ -166,10 +166,6 @@ export struct BookshelfPage {
           }
           .width('100%')
         }
-        Text('书架与阅读记录仅在本次运行中保留。')
-          .fontSize(12)
-          .fontColor(ReaderTheme.MUTED)
-          .margin({ top: 6, bottom: 20 })
       }
       .width('100%')
       .constraintSize({ maxWidth: 1280 })

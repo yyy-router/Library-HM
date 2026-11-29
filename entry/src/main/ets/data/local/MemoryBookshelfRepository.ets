@@ -14,7 +14,7 @@ export class MemoryBookshelfRepository implements BookshelfRepository {
   }
   async listBooks(): Promise<Book[]> { return this.books.slice(); }
   async addBook(book: Book): Promise<void> {
-    if (!this.books.some((item: Book) => item.id === book.id)) this.books = [book, ...this.books];
+    if (!this.books.some((item: Book) => item.collectionKey === book.collectionKey)) this.books = [book, ...this.books];
   }
   async listHistory(): Promise<ReadingRecord[]> {
     return Array.from(this.history.values()).sort((a: ReadingRecord, b: ReadingRecord) => b.updatedAt - a.updatedAt);

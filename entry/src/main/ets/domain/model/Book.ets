@@ -46,6 +46,9 @@ export class Book {
 
   get formatLabel(): string { return this.source?.extension || (this.format === BookFormat.Unknown ? '' : this.format); }
 
+  // 同一上游书目在热门、搜索中可能缺少或补齐 hash，仍属于同一份收藏。
+  get collectionKey(): string { return this.source?.id ? `remote:${this.source.id}` : this.id; }
+
   asBookmark(): Book {
     return new Book(this.id, this.title, this.author, this.format, this.description, '', this.isDemo,
       this.coverAsset, this.coverAspectRatio, this.coverBackground, undefined, this.source);
