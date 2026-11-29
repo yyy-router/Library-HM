@@ -266,3 +266,24 @@ test('native composition repository injection keeps collections independent of a
   await app.account.signOut(); f.close();
   assert.equal((await f.createRepository().listBooks()).length, 1);
 });
+
+test('snapshot limits count UTF-8, JSON escaping and duplicated key columns before writing', () => {
+  const selected = description => new Book('size', 'Title', 'Author', BookFormat.EPUB, description, '', false);
+  assert.doesNotThrow(() => BookSnapshot.encode(selected('a'.repeat(400000))));
+  for (const text of ['中'.repeat(400000), '😀'.repeat(300000), '"'.repeat(600000), '\ud800'.repeat(200000)]) {
+    assert.throws(() => BookSnapshot.encode(selected(text)), { code: 'BOOK_TOO_LARGE' });
+  }
+  const largeKey = new Book('k'.repeat(400000), 'Title', 'Author', BookFormat.EPUB, '', '', false);
+  assert.ok(Buffer.byteLength(JSON.stringify(new BookSnapshot(largeKey)), 'utf8') < BookSnapshot.MAX_RECORD_BYTES);
+  assert.throws(() => BookSnapshot.encode(largeKey), { code: 'BOOK_TOO_LARGE' });
+});
+
+test('readable legacy snapshots above the new write limit are retained instead of treated as an empty shelf', async t => {
+  const f = fixture(t), shelf = f.createRepository(); await shelf.listBooks();
+  const selected = new Book('legacy', 'Legacy', 'Author', BookFormat.EPUB, '中'.repeat(400000), '', false);
+  const encoded = JSON.stringify(new BookSnapshot(selected));
+  assert.ok(Buffer.byteLength(encoded, 'utf8') > BookSnapshot.MAX_RECORD_BYTES);
+  assert.ok(Buffer.byteLength(encoded, 'utf8') < 2 * 1024 * 1024);
+  f.state.stores.at(-1).db.prepare('INSERT INTO shelf_books VALUES (?, ?, ?, ?)').run(selected.id, selected.collectionKey, encoded, 100);
+  assert.equal((await shelf.listBooks())[0].description.length, 400000);
+});

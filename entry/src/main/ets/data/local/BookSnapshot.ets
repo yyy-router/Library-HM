@@ -8,6 +8,8 @@ interface SourceSnapshot { origin: string; id: string; hash: string; coverUrl: s
 
 // 明确列出允许落盘的公开书目字段，不序列化整个运行时对象。
 export class BookSnapshot {
+  // 整条记录最多 1 MiB，给 RDB 的 2 MB 读取窗口留出余量。
+  static readonly MAX_RECORD_BYTES: number = 1024 * 1024;
   id: string;
   title: string;
   author: string;
@@ -33,8 +35,28 @@ export class BookSnapshot {
 
   static encode(book: Book): string {
     const encoded = JSON.stringify(new BookSnapshot(book));
+    const recordBytes = BookSnapshot.utf8Bytes(encoded) + BookSnapshot.utf8Bytes(book.id) +
+      BookSnapshot.utf8Bytes(book.collectionKey) + 64;
+    if (recordBytes > BookSnapshot.MAX_RECORD_BYTES) {
+      throw new AppError('BOOK_TOO_LARGE', '书籍信息过大，暂时无法保存到书架。');
+    }
     BookSnapshot.decode(encoded, book.id);
     return encoded;
+  }
+
+  private static utf8Bytes(value: string): number {
+    let bytes = 0;
+    for (let index = 0; index < value.length; index++) {
+      const code = value.charCodeAt(index);
+      if (code <= 0x7f) bytes++;
+      else if (code <= 0x7ff) bytes += 2;
+      else if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length &&
+        value.charCodeAt(index + 1) >= 0xdc00 && value.charCodeAt(index + 1) <= 0xdfff) {
+        bytes += 4;
+        index++;
+      } else bytes += 3;
+    }
+    return bytes;
   }
 
   static decode(encoded: string, expectedId: string): Book {
