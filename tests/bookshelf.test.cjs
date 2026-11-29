@@ -200,6 +200,65 @@ test('book snapshots whitelist metadata and reject invalid local file shapes ins
   assert.throws(() => BookSnapshot.decode(encoded, 'different-id'), { code: 'BOOKSHELF_DATA' });
 });
 
+test('home detects existing collections across popular, recommendations and search without another write or scroll revision', async t => {
+  const f = fixture(t), shelf = f.createRepository(); await shelf.addBook(book('1', ''));
+  let writes = 0;
+  const facade = { listBooks: () => shelf.listBooks(), addBook: async selected => { writes++; await shelf.addBook(selected); } };
+  const home = new HomeViewModel(catalog, facade, account);
+  await home.refreshShelf(); await home.loadSession(); await home.search();
+  assert.equal(home.isCollected(home.results[0]), true);
+  assert.equal(home.isCollected(home.recommendations[0]), true);
+  const revisions = [home.discoveryRevision, home.searchResultRevision];
+  await home.addToShelf(home.results[0]); assert.equal(writes, 0);
+  assert.equal(home.message, '');
+  home.session = { userId: '42' }; await home.loadRecommendations();
+  assert.equal(home.isCollected(home.recommendations[0]), true);
+  await home.signOut(); assert.equal(home.isCollected(book()), true);
+  const before = [home.discoveryRevision, home.searchResultRevision];
+  await home.refreshShelf(); assert.deepEqual([home.discoveryRevision, home.searchResultRevision], before);
+  assert.equal(revisions[1], 1);
+});
+
+test('a detail save becomes collected on home refresh and remains collected after repository recreation', async t => {
+  const f = fixture(t), shelf = f.createRepository(), home = new HomeViewModel(catalog, shelf, account);
+  await home.refreshShelf(); assert.equal(home.isCollected(book()), false);
+  const details = new BookDetailsViewModel(catalog, shelf); await details.open(book()); await details.save();
+  await home.refreshShelf(); assert.equal(home.isCollected(book()), true);
+  const sparseDetails = new BookDetailsViewModel(catalog, shelf);
+  await sparseDetails.open(book('1', '')); assert.equal(sparseDetails.saved, true);
+  f.close();
+  const restored = new HomeViewModel(catalog, f.createRepository(), account);
+  await restored.refreshShelf(); assert.equal(restored.isCollected(book()), true);
+});
+
+test('collection read or write failures never report success or mark a book collected and remain retryable', async () => {
+  const storage = new MemoryBookshelfRepository(); let failRead = true, failWrite = false, writes = 0;
+  const shelf = { listBooks: async () => { if (failRead) throw new Error('synthetic-failure'); return storage.listBooks(); },
+    addBook: async selected => { writes++; if (failWrite) throw new Error('synthetic-failure'); await storage.addBook(selected); } };
+  const home = new HomeViewModel(catalog, shelf, account);
+  await home.addToShelf(book()); assert.equal(writes, 0); assert.equal(home.shelfReady, false);
+  assert.match(home.shelfMessage, /重试/); assert.equal(home.message, ''); assert.equal(home.isCollected(book()), false);
+  failRead = false; await home.refreshShelf(); failWrite = true;
+  await home.addToShelf(book()); assert.match(home.message, /失败/); assert.equal(home.messageExpiresAt, 0);
+  assert.equal(home.isCollected(book()), false);
+  failWrite = false; await home.addToShelf(book()); assert.equal(home.isCollected(book()), true);
+  await home.addToShelf(book()); assert.equal(writes, 2);
+});
+
+test('late shelf reads cannot clear a new collection or override a newer refresh', async () => {
+  const pending = deferred(); let reads = 0, adds = 0;
+  const home = new HomeViewModel(catalog, { listBooks: () => ++reads === 1 ? Promise.resolve([]) :
+    pending.promise, addBook: async () => { adds++; } }, account);
+  await home.refreshShelf();
+  const stale = home.refreshShelf(); await home.addToShelf(book());
+  pending.resolve([]); await stale; assert.equal(home.isCollected(book()), true); assert.equal(adds, 1);
+  const first = deferred(), second = deferred(); reads = 0;
+  const another = new HomeViewModel(catalog, { listBooks: () => ++reads === 1 ? first.promise : second.promise }, account);
+  const old = another.refreshShelf(), latest = another.refreshShelf();
+  second.resolve([book()]); await latest; first.reject(new Error('synthetic-failure')); await old;
+  assert.equal(another.shelfReady, true); assert.equal(another.isCollected(book()), true); assert.equal(another.shelfMessage, '');
+});
+
 test('native composition repository injection keeps collections independent of account logout', async t => {
   const f = fixture(t), shelf = f.createRepository();
   const app = new AppContainer(undefined, origin, new MemorySessionVault(), undefined, shelf);

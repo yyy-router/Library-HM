@@ -110,13 +110,13 @@ export class BookDetailsViewModel {
   async refreshShelf(): Promise<void> {
     if (this.shelfLoading || this.saving || !this.book.id) return;
     const version = this.version;
-    const bookId = this.book.id;
+    const collectionKey = this.book.collectionKey;
     this.shelfLoading = true;
     this.showShelfMessage('');
     try {
       const books = await this.bookshelf.listBooks();
       if (version !== this.version) return;
-      this.saved = books.some((item: Book) => item.id === bookId);
+      this.saved = books.some((item: Book) => item.collectionKey === collectionKey);
       this.shelfReady = true;
     } catch {
       if (version !== this.version) return;

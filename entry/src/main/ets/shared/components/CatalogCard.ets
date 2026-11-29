@@ -8,6 +8,7 @@ import { CoverImageRepository } from '../../domain/service/CoverImageRepository'
 export struct CatalogCard {
   @Prop book: Book = new Book('', '', '', BookFormat.EPUB, '');
   @Prop actionEnabled: boolean = true;
+  @Prop collected: boolean = false;
   @Prop cardWidth: number = 240;
   coverImages: CoverImageRepository | undefined = undefined;
   onSave: (book: Book) => void = () => {};
@@ -69,17 +70,18 @@ export struct CatalogCard {
           Blank()
           Button({ type: ButtonType.Normal }) {
             Row({ space: 5 }) {
-              ReaderIcon({ name: 'bookmark', active: true, iconSize: 16 })
-              Text('收藏').fontSize(12).fontColor(ReaderTheme.BLUE)
+              ReaderIcon({ name: 'bookmark', active: !this.collected, iconSize: 16 })
+              Text(this.collected ? '已收藏' : '收藏').fontSize(12)
+                .fontColor(this.collected ? ReaderTheme.MUTED : ReaderTheme.BLUE)
             }
           }
-          .width(68)
+          .width(this.collected ? 80 : 68)
           .height(34)
-          .backgroundColor(ReaderTheme.BLUE_TINT)
+          .backgroundColor(this.collected ? ReaderTheme.SUBTLE : ReaderTheme.BLUE_TINT)
           .borderRadius(8)
-          .enabled(this.actionEnabled)
-          .accessibilityText(`将《${this.book.title}》收藏到书架，下载后可阅读`)
-          .onClick(() => this.onSave(this.book))
+          .enabled(this.actionEnabled && !this.collected)
+          .accessibilityText(this.collected ? `《${this.book.title}》已收藏` : `将《${this.book.title}》收藏到书架，下载后可阅读`)
+          .onClick(() => { if (!this.collected) this.onSave(this.book); })
         }
         .width('100%')
         .margin({ top: 7 })

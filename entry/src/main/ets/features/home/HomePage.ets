@@ -15,7 +15,10 @@ export struct HomePage {
   coverImages: CoverImageRepository | undefined = undefined;
   onOpenDetails: (book: Book) => void = () => {};
 
-  aboutToAppear(): void { this.viewModel.expireMessage(this.viewModel.messageExpiresAt); }
+  aboutToAppear(): void {
+    this.viewModel.expireMessage(this.viewModel.messageExpiresAt);
+    this.viewModel.refreshShelf();
+  }
 
   private contentWidth(): number {
     return this.flowWidth > 0 ? this.flowWidth : Math.min(this.pageWidth, 1280) - (this.pageWidth > 840 ? 96 : 48);
@@ -113,7 +116,9 @@ export struct HomePage {
     WaterFlow({ footer: this.navigationClearance }) {
       ForEach(books, (book: Book) => {
         FlowItem() {
-          CatalogCard({ book: book, cardWidth: this.cardWidth(), actionEnabled: !this.viewModel.busy, coverImages: this.coverImages,
+          CatalogCard({ book: book, cardWidth: this.cardWidth(), collected: this.viewModel.isCollected(book),
+            actionEnabled: !this.viewModel.busy && this.viewModel.shelfReady && !this.viewModel.shelfLoading,
+            coverImages: this.coverImages,
             onOpen: (selected: Book) => this.onOpenDetails(selected),
             onSave: (selected: Book) => { this.viewModel.addToShelf(selected); } })
         }
@@ -159,6 +164,15 @@ export struct HomePage {
       }
       .width('100%')
       .margin({ bottom: 22 })
+      if (this.viewModel.shelfMessage) {
+        Row({ space: 12 }) {
+          Text(this.viewModel.shelfMessage).fontSize(13).fontColor(ReaderTheme.SECONDARY).layoutWeight(1)
+          Button('重试', { type: ButtonType.Normal }).fontSize(13).fontColor(ReaderTheme.BLUE)
+            .backgroundColor(ReaderTheme.SUBTLE).enabled(!this.viewModel.shelfLoading)
+            .onClick(() => { this.viewModel.refreshShelf(); })
+        }
+        .width('100%').margin({ bottom: 12 })
+      }
       if (this.viewModel.message.length > 0) {
         StatusMessage({ text: this.viewModel.message, expiresAt: this.viewModel.messageExpiresAt,
           onExpire: (expiresAt: number, _revision: number) => this.viewModel.expireMessage(expiresAt) })

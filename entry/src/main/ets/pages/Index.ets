@@ -95,6 +95,7 @@ struct Index {
     this.detailsVisible = false;
     this.detailsOpening = false;
     this.detailsPreparing = false;
+    this.homeViewModel.refreshShelf();
     if (requiresLogin) this.homeViewModel.handleAuthenticationRequired();
   }
 

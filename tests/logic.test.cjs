@@ -101,7 +101,7 @@ test('an old notice timer cannot clear a newer notice or an actionable error', a
     new MemoryBookshelfRepository(), new DemoAccountRepository(), () => now);
   await home.addToShelf(book); const firstExpiry = home.messageExpiresAt;
   now += 1000;
-  await home.addToShelf(book); const secondExpiry = home.messageExpiresAt;
+  await home.addToShelf(remoteDetailBook('second')); const secondExpiry = home.messageExpiresAt;
   now = firstExpiry; home.expireMessage(firstExpiry);
   assert.ok(home.message); assert.equal(home.messageExpiresAt, secondExpiry);
   home.keyword = 'query'; await home.search();

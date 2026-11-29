@@ -26,6 +26,11 @@ export class HomeViewModel {
   recommendationMessage: string = '';
   discoveryRevision: number = 0;
   searchResultRevision: number = 0;
+  collectedBookKeys: string[] = [];
+  shelfReady: boolean = false;
+  shelfLoading: boolean = false;
+  shelfMessage: string = '';
+  private shelfVersion: number = 0;
   private recommendationVersion: number = 0;
   private searchVersion: number = 0;
   private searching: boolean = false;
@@ -166,15 +171,41 @@ export class HomeViewModel {
   }
 
   async addToShelf(book: Book): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || this.isCollected(book)) return;
     this.busy = true;
     try {
+      if (!this.shelfReady) await this.refreshShelf();
+      if (!this.shelfReady || this.isCollected(book)) return;
       await this.bookshelf.addBook(book.asBookmark());
+      // 使收藏完成前开始的旧查询失效，不让迟到结果恢复成“未收藏”。
+      this.shelfVersion++;
+      this.shelfLoading = false;
+      this.collectedBookKeys = [...this.collectedBookKeys, book.collectionKey];
       this.showMessage('已收藏到书架，下载后即可阅读。', true);
     } catch {
       this.showMessage('加入书架失败。');
     } finally {
       this.busy = false;
+    }
+  }
+
+  isCollected(book: Book): boolean { return this.collectedBookKeys.includes(book.collectionKey); }
+
+  async refreshShelf(): Promise<void> {
+    const version = ++this.shelfVersion;
+    this.shelfLoading = true;
+    this.shelfMessage = '';
+    try {
+      const books = await this.bookshelf.listBooks();
+      if (version !== this.shelfVersion) return;
+      this.collectedBookKeys = books.map((book: Book) => book.collectionKey);
+      this.shelfReady = true;
+    } catch {
+      if (version !== this.shelfVersion) return;
+      this.shelfReady = false;
+      this.shelfMessage = '暂时无法读取本地收藏，请重试。';
+    } finally {
+      if (version === this.shelfVersion) this.shelfLoading = false;
     }
   }
 
