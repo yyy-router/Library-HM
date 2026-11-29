@@ -3,15 +3,18 @@
 export class LocalBookFile {
   readonly uri: string;
   readonly size: number;
+  readonly format: string;
 
-  constructor(uri: string, size: number) {
+  constructor(uri: string, size: number, format: string = '') {
     this.uri = uri;
     this.size = size;
+    this.format = format;
   }
 
   isValid(): boolean {
     return ((this.uri.startsWith('file://') && this.uri.length > 7) ||
       (this.uri.startsWith('/') && !this.uri.startsWith('//') && this.uri.length > 1)) &&
-      !/[\r\n]/.test(this.uri) && Number.isInteger(this.size) && this.size > 0;
+      !/[\r\n]/.test(this.uri) && Number.isSafeInteger(this.size) && this.size > 0 &&
+      (this.format === '' || this.format === 'PDF' || this.format === 'EPUB');
   }
 }

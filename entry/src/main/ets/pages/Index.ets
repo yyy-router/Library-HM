@@ -27,7 +27,7 @@ struct Index {
     appContainer.catalog, appContainer.bookshelf, appContainer.account);
   @State private bookshelfViewModel: BookshelfViewModel = new BookshelfViewModel(
     appContainer.bookshelf, appContainer.importer, appContainer.downloader);
-  @State private readerViewModel: ReaderViewModel = new ReaderViewModel(appContainer.bookshelf);
+  @State private readerViewModel: ReaderViewModel = new ReaderViewModel(appContainer.bookshelf, appContainer.files);
   @State private detailsViewModel: BookDetailsViewModel = new BookDetailsViewModel(
     appContainer.catalog, appContainer.bookshelf);
   private loginController: CustomDialogController = new CustomDialogController({

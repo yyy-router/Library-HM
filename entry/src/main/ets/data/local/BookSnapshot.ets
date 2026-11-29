@@ -3,7 +3,7 @@ import { Book, BookFormat } from '../../domain/model/Book';
 import { LocalBookFile } from '../../domain/model/LocalBookFile';
 import { RemoteBookSource } from '../../domain/model/RemoteBookSource';
 
-interface FileSnapshot { uri: string; size: number; }
+interface FileSnapshot { uri: string; size: number; format?: string; }
 interface SourceSnapshot { origin: string; id: string; hash: string; coverUrl: string; extension: string; }
 
 // 明确列出允许落盘的公开书目字段，不序列化整个运行时对象。
@@ -28,7 +28,7 @@ export class BookSnapshot {
     this.description = book.description; this.localUri = book.localUri; this.isDemo = book.isDemo;
     this.coverAsset = book.coverAsset; this.coverAspectRatio = book.coverAspectRatio;
     this.coverBackground = book.coverBackground;
-    if (book.localFile) this.localFile = { uri: book.localFile.uri, size: book.localFile.size };
+    if (book.localFile) this.localFile = { uri: book.localFile.uri, size: book.localFile.size, format: book.localFile.format };
     if (book.source) this.source = { origin: book.source.origin, id: book.source.id, hash: book.source.hash,
       coverUrl: book.source.coverUrl, extension: book.source.extension };
   }
@@ -71,7 +71,7 @@ export class BookSnapshot {
       }
       let file: LocalBookFile | undefined = undefined;
       if (value.localFile) {
-        file = new LocalBookFile(value.localFile.uri, value.localFile.size);
+        file = new LocalBookFile(value.localFile.uri, value.localFile.size, value.localFile.format ?? '');
         if (!file.isValid() || file.uri !== value.localUri || value.isDemo) throw new Error('Invalid local file');
       } else if (value.localUri) throw new Error('Missing local file metadata');
       let source: RemoteBookSource | undefined = undefined;

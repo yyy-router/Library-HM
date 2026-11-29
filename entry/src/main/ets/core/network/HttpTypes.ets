@@ -1,4 +1,4 @@
-import { CancellationToken } from './CancellationToken';
+import { DownloadSignal } from '../../domain/service/BookFileStore';
 import { HttpError, HttpErrorCode } from './HttpError';
 
 export enum HttpMethod { GET = 'GET', POST = 'POST', PUT = 'PUT', DELETE = 'DELETE', HEAD = 'HEAD' }
@@ -19,7 +19,7 @@ export interface HttpOptions {
   connectTimeoutMs?: number;
   readTimeoutMs?: number;
   responseType?: HttpResponseType;
-  cancellation?: CancellationToken;
+  cancellation?: DownloadSignal;
   acceptedStatuses?: number[];
 }
 
@@ -71,12 +71,45 @@ export class HttpResponse {
 }
 
 export interface HttpTransport {
-  send(request: PreparedHttpRequest, cancellation?: CancellationToken): Promise<HttpResponse>;
+  send(request: PreparedHttpRequest, cancellation?: DownloadSignal): Promise<HttpResponse>;
+  stream?(request: PreparedHttpRequest, sink: HttpStreamSink, cancellation?: DownloadSignal): Promise<HttpStreamResponse>;
+}
+
+export interface HttpStreamSink {
+  // 同步接收一个分块，调用结束后释放分块，不在 JS 中累计整本文件。
+  write(chunk: ArrayBuffer): void;
+  headers?: (headers: HttpResponseHeaders) => void;
+}
+
+export interface HttpStreamOptions extends HttpOptions {
+  maxBytes?: number;
+  transferTimeoutMs?: number;
+  onProgress?: (receivedBytes: number, totalBytes: number) => void;
+}
+
+export class HttpStreamResponse {
+  readonly status: number;
+  readonly headers: HttpResponseHeaders;
+  readonly receivedBytes: number;
+  constructor(status: number, headers: HttpResponseHeaders, receivedBytes: number) {
+    this.status = status; this.headers = headers; this.receivedBytes = receivedBytes;
+  }
+}
+
+export function responseHeader(headers: HttpResponseHeaders, name: string): string {
+  const key = Object.keys(headers).find((item: string) => item.toLowerCase() === name.toLowerCase());
+  if (!key) return '';
+  const value = headers[key];
+  const values = Array.isArray(value) ? value : [value];
+  if (values.some((item: string) => typeof item !== 'string' || item !== values[0])) {
+    throw new HttpError(HttpErrorCode.InvalidResponse);
+  }
+  return values[0] || '';
 }
 
 // Pure-logic callers must inject a transport; this fallback never fabricates a response.
 export class UnconfiguredHttpTransport implements HttpTransport {
-  async send(_request: PreparedHttpRequest, _cancellation?: CancellationToken): Promise<HttpResponse> {
+  async send(_request: PreparedHttpRequest, _cancellation?: DownloadSignal): Promise<HttpResponse> {
     throw new HttpError(HttpErrorCode.NotConfigured);
   }
 }

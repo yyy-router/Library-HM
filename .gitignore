@@ -38,6 +38,9 @@ sign-config.json5
 *.[dD][bB]-wal
 *.[dD][bB]-shm
 *.[dD][bB]-journal
+# Local download fixtures and interrupted file transfers
+*.part
+*.download
 /scripts/run-harmony.local.ps1
 
 # Documentation: keep existing local notes ignored; share the CI guide

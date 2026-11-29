@@ -72,7 +72,8 @@ export class Book {
   }
 
   withLocalFile(file: LocalBookFile): Book {
-    return new Book(this.id, this.title, this.author, this.format, this.description, file.uri, false,
+    const format = file.format === 'PDF' ? BookFormat.PDF : file.format === 'EPUB' ? BookFormat.EPUB : this.format;
+    return new Book(this.id, this.title, this.author, format, this.description, file.uri, false,
       this.coverAsset, this.coverAspectRatio, this.coverBackground, file, this.source);
   }
 }
