@@ -11,6 +11,7 @@ const load = file => require(path.join(output, file));
 const { PersistentBookshelfRepository } = load('data/local/PersistentBookshelfRepository.js');
 const { BookSnapshot } = load('data/local/BookSnapshot.js');
 const { MemoryBookshelfRepository } = load('data/local/MemoryBookshelfRepository.js');
+const { DemoBookshelfRepository } = load('data/demo/DemoRepositories.js');
 const { HomeViewModel, RecommendationState } = load('features/home/HomeViewModel.js');
 const { BookDetailsViewModel } = load('features/details/BookDetailsViewModel.js');
 const { BookDetails } = load('domain/model/BookDetails.js');
@@ -94,16 +95,22 @@ function fixture(t) {
 test('deleting a persisted collection atomically removes history, survives reopen and allows collecting again', async t => {
   const f = fixture(t), shelf = f.createRepository();
   const selected = book('remove').withLocalFile(new LocalBookFile('/sandbox/books/remove.pdf', 100, 'PDF'));
-  await shelf.addBook(selected); await shelf.addBook(book('keep'));
+  const kept = book('keep').withLocalFile(new LocalBookFile('/sandbox/books/keep.pdf', 200, 'PDF'));
+  await shelf.addBook(selected); await shelf.addBook(kept);
   await shelf.saveReadingRecord(new ReadingRecord(selected, 0.4, 'page:2', 100));
+  await shelf.saveReadingRecord(new ReadingRecord(kept, 0.7, 'page:7', 200));
   const removed = await shelf.removeBook(selected.id);
   assert.equal(removed.localFile.uri, selected.localFile.uri);
-  assert.equal((await shelf.listBooks()).length, 1); assert.equal((await shelf.listHistory()).length, 0);
-  assert.equal(f.state.stores[0].db.prepare('SELECT COUNT(*) AS n FROM shelf_history').get().n, 0);
+  assert.equal((await shelf.listBooks()).length, 1); assert.equal((await shelf.listHistory()).length, 1);
+  assert.equal((await shelf.getReadingRecord(kept.id)).locator, 'page:7');
+  assert.equal(await shelf.getReadingRecord(selected.id), undefined);
+  assert.equal(f.state.stores[0].db.prepare('SELECT COUNT(*) AS n FROM shelf_history').get().n, 1);
   assert.equal(await shelf.removeBook(selected.id), undefined);
   f.close(); const restored = f.createRepository(); assert.equal((await restored.listBooks()).length, 1);
+  assert.equal((await restored.getReadingRecord(kept.id)).progress, 0.7);
+  assert.equal(await restored.getReadingRecord(selected.id), undefined);
   await restored.addBook(book('remove', 'new-hash'));
-  assert.equal((await restored.listBooks()).length, 2); assert.equal((await restored.listHistory()).length, 0);
+  assert.equal((await restored.listBooks()).length, 2); assert.equal((await restored.listHistory()).length, 1);
 });
 
 test('history deletion failure rolls back the collection delete and permits a safe retry', async t => {
@@ -162,6 +169,21 @@ test('home refresh releases collected state after removal and a fresh collection
   await shelf.removeBook(book().id); await home.refreshShelf(); assert.equal(home.isCollected(book()), false);
   await home.addToShelf(book()); assert.equal(home.isCollected(book()), true); assert.equal((await shelf.listHistory()).length, 0);
 });
+
+for (const kind of ['memory','demo']) {
+  test(`${kind} shelf rejects late history after deletion and keeps normal history writes`, async () => {
+    const shelf = kind === 'memory' ? new MemoryBookshelfRepository([book()]) : new DemoBookshelfRepository(false);
+    const original = (await shelf.listBooks())[0], record = new ReadingRecord(original,0.25,'page:2',100);
+    await shelf.saveReadingRecord(record); assert.equal((await shelf.getReadingRecord(original.id)).progress,0.25);
+    await shelf.removeBook(original.id);
+    await assert.rejects(shelf.saveReadingRecord(record),{code:'INVALID_READING_RECORD'});
+    assert.equal(await shelf.getReadingRecord(original.id),undefined);
+    assert.equal((await shelf.listHistory()).some(item => item.book.id === original.id),false);
+    await shelf.addBook(original.asBookmark()); assert.equal(await shelf.getReadingRecord(original.id),undefined);
+    await shelf.saveReadingRecord(new ReadingRecord(original,0.75,'page:7',200));
+    assert.equal((await shelf.getReadingRecord(original.id)).progress,0.75);
+  });
+}
 
 test('persistent shelf restores ordered public metadata after closing and reopening SQLite', async t => {
   const f = fixture(t); let now = 100;

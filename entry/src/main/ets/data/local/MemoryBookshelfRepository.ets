@@ -41,5 +41,10 @@ export class MemoryBookshelfRepository implements BookshelfRepository {
     this.history.delete(bookId);
     return book;
   }
-  async saveReadingRecord(record: ReadingRecord): Promise<void> { this.history.set(record.book.id, record); }
+  async saveReadingRecord(record: ReadingRecord): Promise<void> {
+    if (!this.books.some((item: Book) => item.id === record.book.id)) {
+      throw new AppError('INVALID_READING_RECORD', '书籍已从书架移除，无法保存阅读进度。');
+    }
+    this.history.set(record.book.id, record);
+  }
 }
