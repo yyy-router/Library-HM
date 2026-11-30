@@ -82,7 +82,7 @@ export class HttpClient {
     if (!this.transport.stream) throw new HttpError(HttpErrorCode.NotConfigured);
     const checked = new CheckedStreamSink(sink, options, maxBytes);
     const request = new PreparedHttpRequest(prepared.url, HttpMethod.GET, prepared.headers, undefined,
-      prepared.connectTimeoutMs, timeout, maxBytes, HttpResponseType.Binary);
+      prepared.connectTimeoutMs, options.readTimeoutMs ?? timeout, maxBytes, HttpResponseType.Binary, timeout);
     let response: HttpStreamResponse;
     try { response = await this.transport.stream(request, checked, options.cancellation); }
     catch (error) {

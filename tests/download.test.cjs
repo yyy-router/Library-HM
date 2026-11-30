@@ -88,14 +88,53 @@ test('streaming handles status before dataEnd and cancellation ignores all late 
   const task = f.tasks[0]; task.result.resolve(200); await turn(); assert.equal(task.destroyed, 0);
   task.emit('dataReceive', ab('abc')); task.emit('dataEnd');
   assert.equal((await pending).receivedBytes, 3); assert.equal(task.destroyed, 1);
-  const token = new CancellationToken();
-  const cancel = f.client.streamTo(fileUrl, { write: () => { throw new Error('must not write'); } }, { cancellation: token });
+  const token = new CancellationToken(); let canceledWrites = 0;
+  const cancel = f.client.streamTo(fileUrl, { write: () => { canceledWrites++; throw new Error('must not write'); } }, { cancellation: token });
   const canceled = assert.rejects(cancel, { code: 'HTTP_CANCELLED' }); const late = f.tasks[1];
   token.cancel(); token.cancel(); await canceled;
   late.emit('dataReceive', ab('late')); late.emit('dataEnd'); late.result.resolve(200); await turn();
   assert.equal(late.destroyed, 1); assert.equal(bytes, 3);
+  assert.equal(canceledWrites, 0);
   await assert.rejects(f.client.streamTo(fileUrl, { write() {} }, { cancellation: token }), { code: 'HTTP_CANCELLED' });
   assert.equal(f.tasks.length, 2);
+});
+
+test('streaming honors explicit read timeouts separately from the transfer deadline', async () => {
+  for (const [options, read, transfer, deadline] of [
+    [{}, 300000, 300000, 300000],
+    [{ readTimeoutMs: 1000 }, 1000, 300000, 12000],
+    [{ readTimeoutMs: 9000, transferTimeoutMs: 40000 }, 9000, 40000, 20000],
+    [{ readTimeoutMs: 60000, transferTimeoutMs: 1000 }, 60000, 1000, 1000]
+  ]) {
+    let timer, delay;
+    const f = nativeHttp({ setTimeout: (callback, ms) => { timer = callback; delay = ms; return 1; }, clearTimeout() {} });
+    const pending = f.client.streamTo(fileUrl, { write() {} }, options);
+    assert.equal(f.tasks[0].options.readTimeout, read); assert.equal(delay, deadline);
+    // Inspect the public port as well as native SDK options to keep both policies explicit.
+    let prepared;
+    await new HttpClient({ stream: async request => { prepared = request; return new HttpStreamResponse(200, {}, 0); } })
+      .streamTo(fileUrl, { write() {} }, options);
+    assert.equal(prepared.readTimeoutMs, read); assert.equal(prepared.transferTimeoutMs, transfer);
+    const rejected = assert.rejects(pending, { code: 'HTTP_TIMEOUT' }); timer(); await rejected;
+  }
+});
+
+test('stream response headers reject conflicts across every case variant independent of insertion order', async () => {
+  for (const headers of [
+    { 'Content-Length': '3', 'content-length': '4' }, { 'content-length': '4', 'Content-Length': '3' },
+    { 'Content-Length': ['3', '3'], 'content-length': '4' },
+    { 'Content-Length': '3', 'content-length': '3', 'CONTENT-LENGTH': '4' },
+    { location: 'https://example.invalid/a', Location: 'http://insecure.example.invalid/b' }
+  ]) {
+    const f = nativeHttp(), pending = f.client.streamTo(fileUrl, { write() {} });
+    const rejected = assert.rejects(pending, { code: 'HTTP_INVALID_RESPONSE' });
+    f.tasks[0].emit('headersReceive', headers); await rejected; assert.equal(f.tasks[0].destroyed, 1);
+  }
+  for (const headers of [{ 'cOnTeNt-LeNgTh': '3' }, { 'Content-Length': ['3', '3'], 'content-length': '3' }]) {
+    const f = nativeHttp(), pending = f.client.streamTo(fileUrl, { write() {} });
+    f.tasks[0].emit('headersReceive', headers); f.tasks[0].emit('dataReceive', ab('abc'));
+    f.tasks[0].emit('dataEnd'); f.tasks[0].result.resolve(200); assert.equal((await pending).receivedBytes, 3);
+  }
 });
 
 test('streaming rejects partial/error statuses, bad lengths, compression, oversize and unsafe redirect headers', async () => {

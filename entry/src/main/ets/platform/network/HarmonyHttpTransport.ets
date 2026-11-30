@@ -73,7 +73,9 @@ export class HarmonyHttpTransport implements HttpTransport {
       if (cancellation) unsubscribe = cancellation.subscribe(() => finish(new HttpError(HttpErrorCode.Cancelled)));
       if (settled) return;
       try {
-        timer = setTimeout(() => finish(new HttpError(HttpErrorCode.Timeout)), request.readTimeoutMs + request.connectTimeoutMs + 1000);
+        const readDeadline = request.readTimeoutMs + request.connectTimeoutMs + 1000;
+        const deadline = request.transferTimeoutMs > 0 ? Math.min(request.transferTimeoutMs, readDeadline) : readDeadline;
+        timer = setTimeout(() => finish(new HttpError(HttpErrorCode.Timeout)), deadline);
         task.on('headersReceive', (value: Object) => {
           if (settled) return;
           try {

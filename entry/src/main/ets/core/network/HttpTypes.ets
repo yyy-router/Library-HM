@@ -40,12 +40,15 @@ export class PreparedHttpRequest {
   readonly readTimeoutMs: number;
   readonly maxResponseBytes: number;
   readonly responseType: HttpResponseType;
+  readonly transferTimeoutMs: number;
 
   constructor(url: string, method: HttpMethod, headers: HttpHeaders, body: HttpBody | undefined,
-    connectTimeoutMs: number, readTimeoutMs: number, maxResponseBytes: number, responseType: HttpResponseType) {
+    connectTimeoutMs: number, readTimeoutMs: number, maxResponseBytes: number, responseType: HttpResponseType,
+    transferTimeoutMs: number = 0) {
     this.url = url; this.method = method; this.headers = headers; this.body = body;
     this.connectTimeoutMs = connectTimeoutMs; this.readTimeoutMs = readTimeoutMs;
     this.maxResponseBytes = maxResponseBytes; this.responseType = responseType;
+    this.transferTimeoutMs = transferTimeoutMs;
   }
 }
 
@@ -83,6 +86,7 @@ export interface HttpStreamSink {
 
 export interface HttpStreamOptions extends HttpOptions {
   maxBytes?: number;
+  // 流式请求的总传输时限；不覆盖显式指定的 SDK readTimeoutMs。
   transferTimeoutMs?: number;
   onProgress?: (receivedBytes: number, totalBytes: number) => void;
 }
@@ -97,14 +101,17 @@ export class HttpStreamResponse {
 }
 
 export function responseHeader(headers: HttpResponseHeaders, name: string): string {
-  const key = Object.keys(headers).find((item: string) => item.toLowerCase() === name.toLowerCase());
-  if (!key) return '';
-  const value = headers[key];
-  const values = Array.isArray(value) ? value : [value];
-  if (values.some((item: string) => typeof item !== 'string' || item !== values[0])) {
-    throw new HttpError(HttpErrorCode.InvalidResponse);
+  let result: string | undefined = undefined;
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() !== name.toLowerCase()) continue;
+    const value = headers[key];
+    const values = Array.isArray(value) ? value : [value];
+    for (const item of values) {
+      if (typeof item !== 'string' || (result !== undefined && item !== result)) throw new HttpError(HttpErrorCode.InvalidResponse);
+      result = item;
+    }
   }
-  return values[0] || '';
+  return result ?? '';
 }
 
 // Pure-logic callers must inject a transport; this fallback never fabricates a response.
