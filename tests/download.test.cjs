@@ -5,6 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const { randomUUID } = require('node:crypto');
+const { deflateRawSync } = require('node:zlib');
 global.Observed = target => target;
 const output = path.resolve('.local/ci/logic/dist');
 const load = file => require(path.join(output, file));
@@ -186,21 +187,68 @@ function crc32(bytes) {
   for (const byte of bytes) { value ^= byte; for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ ((value & 1) ? 0xedb88320 : 0); }
   return (value ^ 0xffffffff) >>> 0;
 }
-function epub(entries = [ ['mimetype', 'application/epub+zip'], ['META-INF/container.xml', '<container/>'], ['package.opf', '<package/>'] ]) {
+function epub(entries = [ ['mimetype', 'application/epub+zip'], ['META-INF/container.xml', '<container/>'], ['package.opf', '<package/>'] ], options = {}) {
   const locals = [], central = []; let offset = 0;
   for (const [filename, body] of entries) {
     const name = Buffer.from(filename), data = Buffer.from(body), local = Buffer.alloc(30), entry = Buffer.alloc(46);
+    const method = filename !== 'mimetype' && options.deflate ? 8 : 0;
+    const payload = method === 8 ? deflateRawSync(data) : data;
+    const descriptor = filename !== 'mimetype' && options.descriptor;
+    const extended = filename !== 'mimetype' && options.zip64Entries;
+    const offsetOnly = options.zip64OffsetsOnly;
+    const localExtra = extended ? Buffer.alloc(20) : Buffer.alloc(0);
+    const centralExtra = extended ? Buffer.alloc(28) : offsetOnly ? Buffer.alloc(12) : Buffer.alloc(0);
+    if (extended) {
+      localExtra.writeUInt16LE(1); localExtra.writeUInt16LE(16,2);
+      localExtra.writeBigUInt64LE(BigInt(descriptor ? 0 : data.length),4);
+      localExtra.writeBigUInt64LE(BigInt(descriptor ? 0 : payload.length),12);
+      centralExtra.writeUInt16LE(1); centralExtra.writeUInt16LE(24,2);
+      centralExtra.writeBigUInt64LE(BigInt(data.length),4); centralExtra.writeBigUInt64LE(BigInt(payload.length),12);
+      centralExtra.writeBigUInt64LE(BigInt(offset),20);
+    } else if (offsetOnly) {
+      centralExtra.writeUInt16LE(1); centralExtra.writeUInt16LE(8,2); centralExtra.writeBigUInt64LE(BigInt(offset),4);
+    }
     local.writeUInt32LE(0x04034b50); local.writeUInt16LE(20, 4); local.writeUInt32LE(crc32(data), 14);
-    local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(name.length, 26);
+    local.writeUInt16LE(extended ? 45 : 20,4); local.writeUInt16LE(descriptor ? 8 : 0,6); local.writeUInt16LE(method,8);
+    local.writeUInt32LE(extended ? 0xffffffff : descriptor ? 0 : payload.length, 18);
+    local.writeUInt32LE(extended ? 0xffffffff : descriptor ? 0 : data.length, 22);
+    local.writeUInt16LE(name.length, 26); local.writeUInt16LE(localExtra.length,28);
     entry.writeUInt32LE(0x02014b50); entry.writeUInt16LE(20, 4); entry.writeUInt16LE(20, 6);
-    entry.writeUInt32LE(crc32(data), 16); entry.writeUInt32LE(data.length, 20); entry.writeUInt32LE(data.length, 24);
-    entry.writeUInt16LE(name.length, 28); entry.writeUInt32LE(offset, 42);
-    locals.push(local, name, data); central.push(entry, name); offset += local.length + name.length + data.length;
+    entry.writeUInt16LE(extended || offsetOnly ? 45 : 20,6); entry.writeUInt16LE(descriptor ? 8 : 0,8); entry.writeUInt16LE(method,10);
+    entry.writeUInt32LE(crc32(data), 16); entry.writeUInt32LE(extended ? 0xffffffff : payload.length, 20);
+    entry.writeUInt32LE(extended ? 0xffffffff : data.length, 24); entry.writeUInt16LE(name.length, 28);
+    entry.writeUInt16LE(centralExtra.length,30); entry.writeUInt32LE(extended || offsetOnly ? 0xffffffff : offset, 42);
+    const trailer = descriptor ? Buffer.alloc(extended ? 24 : 16) : Buffer.alloc(0);
+    if (descriptor) {
+      trailer.writeUInt32LE(0x08074b50); trailer.writeUInt32LE(crc32(data),4);
+      if (extended) { trailer.writeBigUInt64LE(BigInt(payload.length),8); trailer.writeBigUInt64LE(BigInt(data.length),16); }
+      else { trailer.writeUInt32LE(payload.length,8); trailer.writeUInt32LE(data.length,12); }
+    }
+    locals.push(local, name, localExtra, payload, trailer); central.push(entry, name, centralExtra);
+    offset += local.length + name.length + localExtra.length + payload.length + trailer.length;
   }
   const directory = Buffer.concat(central), end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50);
   end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
   end.writeUInt32LE(directory.length, 12); end.writeUInt32LE(offset, 16);
   return Buffer.concat([...locals, directory, end]);
+}
+
+function withZip64Directory(bytes, sentinels = false, commentLength = 0) {
+  const end = Buffer.from(bytes.subarray(-22)), record = Buffer.alloc(56), locator = Buffer.alloc(20);
+  record.writeUInt32LE(0x06064b50); record.writeBigUInt64LE(44n,4); record.writeUInt16LE(45,12); record.writeUInt16LE(45,14);
+  record.writeBigUInt64LE(BigInt(end.readUInt16LE(8)),24); record.writeBigUInt64LE(BigInt(end.readUInt16LE(10)),32);
+  record.writeBigUInt64LE(BigInt(end.readUInt32LE(12)),40); record.writeBigUInt64LE(BigInt(end.readUInt32LE(16)),48);
+  locator.writeUInt32LE(0x07064b50); locator.writeBigUInt64LE(BigInt(bytes.length-22),8); locator.writeUInt32LE(1,16);
+  if (sentinels) { end.writeUInt16LE(0xffff,8); end.writeUInt16LE(0xffff,10); end.writeUInt32LE(0xffffffff,12); end.writeUInt32LE(0xffffffff,16); }
+  end.writeUInt16LE(commentLength,20);
+  return Buffer.concat([bytes.subarray(0,-22),record,locator,end,Buffer.alloc(commentLength)]);
+}
+function centralEntries(bytes) {
+  const result = []; let position = bytes.readUInt32LE(bytes.length-6);
+  for (let index = 0; index < bytes.readUInt16LE(bytes.length-12); index++) {
+    result.push(position); position += 46 + bytes.readUInt16LE(position+28) + bytes.readUInt16LE(position+30) + bytes.readUInt16LE(position+32);
+  }
+  return result;
 }
 function reader(data, hook = () => {}) {
   return { size: data.length, read: async (offset, length) => {
@@ -237,6 +285,74 @@ test('EPUB validation rejects inconsistent local headers, encrypted entries, dup
   }
   await assert.rejects(BookFileValidator.validate(reader(epub([['mimetype', 'application/epub+zip'],
     ['META-INF/container.xml', '<container/>'], ['META-INF/container.xml', '<other/>']])), BookFormat.EPUB), { code: 'INVALID_BOOK_FILE' });
+});
+
+test('EPUB sizes agree for stored and non-descriptor entries while valid streamed entries remain accepted', async () => {
+  for (const options of [{}, { deflate: true }]) {
+    const original = epub(undefined, options), at = centralEntries(original)[1];
+    const local = original.readUInt32LE(at+42);
+    for (const mutate of [
+      bytes => bytes.writeUInt32LE(1,at+20),
+      bytes => { bytes.writeUInt32LE(1,at+20); bytes.writeUInt32LE(1,at+24); },
+      bytes => bytes.writeUInt32LE(1,local+18), bytes => bytes.writeUInt32LE(1,local+22)
+    ]) {
+      const bytes = Buffer.from(original); mutate(bytes);
+      await assert.rejects(BookFileValidator.validate(reader(bytes),BookFormat.EPUB),{code:'INVALID_BOOK_FILE'});
+    }
+    assert.equal(await BookFileValidator.validate(reader(original),BookFormat.EPUB),BookFormat.EPUB);
+    assert.equal(await BookFileValidator.validate(reader(epub(undefined,{...options,descriptor:true})),BookFormat.EPUB),BookFormat.EPUB);
+  }
+});
+
+test('EPUB validation rejects nested local records even when all size fields and CRC headers agree', async () => {
+  const bytes = epub(), [_, outer, inner] = centralEntries(bytes);
+  const local = bytes.readUInt32LE(outer+42), dataStart = local+30+bytes.readUInt16LE(local+26)+bytes.readUInt16LE(local+28);
+  const directory = bytes.readUInt32LE(bytes.length-6), size = directory-dataStart, crc = crc32(bytes.subarray(dataStart,directory));
+  bytes.writeUInt32LE(size,outer+20); bytes.writeUInt32LE(size,outer+24); bytes.writeUInt32LE(crc,outer+16);
+  bytes.writeUInt32LE(size,local+18); bytes.writeUInt32LE(size,local+22); bytes.writeUInt32LE(crc,local+14);
+  assert.ok(bytes.readUInt32LE(inner+42)>dataStart);
+  await assert.rejects(BookFileValidator.validate(reader(bytes),BookFormat.EPUB),{code:'INVALID_BOOK_FILE'});
+  assert.equal(await BookFileValidator.validate(reader(epub()),BookFormat.EPUB),BookFormat.EPUB);
+});
+
+test('ZIP64 directories, offset-only extras and local sizes resolve within application limits', async () => {
+  for (const options of [{},{zip64OffsetsOnly:true},{zip64Entries:true},{zip64Entries:true,deflate:true},
+    {zip64Entries:true,descriptor:true},{zip64Entries:true,descriptor:true,deflate:true}]) {
+    const classic = epub(undefined,options);
+    assert.equal(await BookFileValidator.validate(reader(classic),BookFormat.EPUB),BookFormat.EPUB);
+    for (const sentinels of [false,true]) {
+      assert.equal(await BookFileValidator.validate(reader(withZip64Directory(classic,sentinels)),BookFormat.EPUB),BookFormat.EPUB);
+    }
+  }
+  assert.equal(await BookFileValidator.validate(reader(withZip64Directory(epub(),true,65535)),BookFormat.EPUB),BookFormat.EPUB);
+});
+
+test('ZIP64 rejects unsafe values, missing or contradictory extra fields and inconsistent end records', async () => {
+  const original = withZip64Directory(epub(),true), recordOffset = original.length-98, locatorOffset = original.length-42;
+  for (const mutate of [
+    bytes => bytes.writeBigUInt64LE(9007199254740992n,locatorOffset+8),
+    bytes => bytes.writeUInt32LE(2,locatorOffset+16),
+    bytes => bytes.writeBigUInt64LE(43n,recordOffset+4),
+    bytes => bytes.writeBigUInt64LE(4n,recordOffset+32),
+    bytes => bytes.writeUInt32LE(1,recordOffset+16),
+    bytes => bytes.writeUInt16LE(4,bytes.length-12),
+    bytes => bytes.writeBigUInt64LE(1n,recordOffset+48)
+  ]) {
+    const bytes = Buffer.from(original); mutate(bytes);
+    await assert.rejects(BookFileValidator.validate(reader(bytes),BookFormat.EPUB),{code:'INVALID_BOOK_FILE'});
+  }
+  const extended = epub(undefined,{zip64Entries:true}), at = centralEntries(extended)[1];
+  const extra = at+46+extended.readUInt16LE(at+28);
+  const local = Number(extended.readBigUInt64LE(extra+20));
+  for (const mutate of [
+    bytes => bytes.writeUInt16LE(2,extra), bytes => bytes.writeUInt16LE(65535,extra+2),
+    bytes => bytes.writeBigUInt64LE(9007199254740992n,extra+4),
+    bytes => bytes.writeBigUInt64LE(1n,extra+4),
+    bytes => bytes.writeUInt32LE(1,local+18)
+  ]) {
+    const bytes = Buffer.from(extended); mutate(bytes);
+    await assert.rejects(BookFileValidator.validate(reader(bytes),BookFormat.EPUB),{code:'INVALID_BOOK_FILE'});
+  }
 });
 
 test('production download validates and persists actual disk bytes before a restarted shelf can open them offline', async t => {
