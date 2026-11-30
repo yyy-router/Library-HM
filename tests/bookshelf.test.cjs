@@ -11,6 +11,7 @@ const load = file => require(path.join(output, file));
 const { PersistentBookshelfRepository } = load('data/local/PersistentBookshelfRepository.js');
 const { BookSnapshot } = load('data/local/BookSnapshot.js');
 const { MemoryBookshelfRepository } = load('data/local/MemoryBookshelfRepository.js');
+const { DemoBookshelfRepository } = load('data/demo/DemoRepositories.js');
 const { HomeViewModel, RecommendationState } = load('features/home/HomeViewModel.js');
 const { BookDetailsViewModel } = load('features/details/BookDetailsViewModel.js');
 const { BookDetails } = load('domain/model/BookDetails.js');
@@ -89,6 +90,99 @@ function fixture(t) {
   });
   return { state, createDatabase, close, filename,
     createRepository: (clock = () => 1000) => new PersistentBookshelfRepository(createDatabase(), clock) };
+}
+
+test('deleting a persisted collection atomically removes history, survives reopen and allows collecting again', async t => {
+  const f = fixture(t), shelf = f.createRepository();
+  const selected = book('remove').withLocalFile(new LocalBookFile('/sandbox/books/remove.pdf', 100, 'PDF'));
+  const kept = book('keep').withLocalFile(new LocalBookFile('/sandbox/books/keep.pdf', 200, 'PDF'));
+  await shelf.addBook(selected); await shelf.addBook(kept);
+  await shelf.saveReadingRecord(new ReadingRecord(selected, 0.4, 'page:2', 100));
+  await shelf.saveReadingRecord(new ReadingRecord(kept, 0.7, 'page:7', 200));
+  const removed = await shelf.removeBook(selected.id);
+  assert.equal(removed.localFile.uri, selected.localFile.uri);
+  assert.equal((await shelf.listBooks()).length, 1); assert.equal((await shelf.listHistory()).length, 1);
+  assert.equal((await shelf.getReadingRecord(kept.id)).locator, 'page:7');
+  assert.equal(await shelf.getReadingRecord(selected.id), undefined);
+  assert.equal(f.state.stores[0].db.prepare('SELECT COUNT(*) AS n FROM shelf_history').get().n, 1);
+  assert.equal(await shelf.removeBook(selected.id), undefined);
+  f.close(); const restored = f.createRepository(); assert.equal((await restored.listBooks()).length, 1);
+  assert.equal((await restored.getReadingRecord(kept.id)).progress, 0.7);
+  assert.equal(await restored.getReadingRecord(selected.id), undefined);
+  await restored.addBook(book('remove', 'new-hash'));
+  assert.equal((await restored.listBooks()).length, 2); assert.equal((await restored.listHistory()).length, 1);
+});
+
+test('history deletion failure rolls back the collection delete and permits a safe retry', async t => {
+  const f = fixture(t), shelf = f.createRepository();
+  const selected = book().withLocalFile(new LocalBookFile('/sandbox/books/local.pdf', 100)); await shelf.addBook(selected);
+  await shelf.saveReadingRecord(new ReadingRecord(selected, 0.4, 'page:2', 100));
+  const sql = f.state.stores[0].db;
+  sql.exec("CREATE TRIGGER fail_history_delete BEFORE DELETE ON shelf_history BEGIN SELECT RAISE(ABORT, 'synthetic'); END");
+  await assert.rejects(shelf.removeBook(selected.id), { code: 'BOOKSHELF_STORAGE' });
+  assert.equal((await shelf.listBooks())[0].localFile.uri, selected.localFile.uri);
+  assert.equal((await shelf.listHistory())[0].progress, 0.4);
+  sql.exec('DROP TRIGGER fail_history_delete'); await shelf.removeBook(selected.id);
+  assert.equal((await shelf.listBooks()).length, 0); assert.equal((await shelf.listHistory()).length, 0);
+});
+
+test('existing schema 1 gains deletion cleanup without clearing collections or history', async t => {
+  const f = fixture(t), shelf = f.createRepository();
+  const selected = book().withLocalFile(new LocalBookFile('/sandbox/books/local.pdf', 100)); await shelf.addBook(selected);
+  await shelf.saveReadingRecord(new ReadingRecord(selected, 0.4, 'page:2', 100));
+  f.state.stores[0].db.exec('DROP TRIGGER shelf_books_delete_history'); f.close();
+  const upgraded = f.createRepository(); assert.equal((await upgraded.listBooks()).length, 1);
+  assert.equal((await upgraded.listHistory()).length, 1); await upgraded.removeBook(selected.id);
+  assert.equal(f.state.stores.at(-1).db.prepare('SELECT COUNT(*) AS n FROM shelf_history').get().n, 0);
+});
+
+test('deletion retries a concurrent file registration and returns the latest file for cleanup', async t => {
+  const f = fixture(t), database = f.createDatabase(), other = f.createRepository();
+  const selected = book().withLocalFile(new LocalBookFile('/sandbox/books/old.pdf', 100));
+  const next = new LocalBookFile('/sandbox/books/new.pdf', 200); let once = true;
+  const execute = database.execute.bind(database);
+  database.execute = async (sql, args) => {
+    if (once && sql.startsWith('DELETE FROM shelf_books')) { once = false; await other.saveLocalFile(selected.id, next); }
+    return execute(sql, args);
+  };
+  const shelf = new PersistentBookshelfRepository(database); await shelf.addBook(selected);
+  const removed = await shelf.removeBook(selected.id); assert.equal(removed.localFile.uri, next.uri);
+  assert.equal((await shelf.listBooks()).length, 0);
+});
+
+test('a delayed reading update cannot recreate history after another connection deletes the collection', async t => {
+  const f = fixture(t), database = f.createDatabase(), other = f.createRepository();
+  const selected = book().withLocalFile(new LocalBookFile('/sandbox/books/local.pdf', 100)); let once = true;
+  const execute = database.execute.bind(database);
+  database.execute = async (sql, args) => {
+    if (once && sql.startsWith('INSERT OR REPLACE INTO shelf_history')) { once = false; await other.removeBook(selected.id); }
+    return execute(sql, args);
+  };
+  const shelf = new PersistentBookshelfRepository(database); await shelf.addBook(selected);
+  await assert.rejects(shelf.saveReadingRecord(new ReadingRecord(selected, 0.4, 'page:2', 100)), { code: 'INVALID_READING_RECORD' });
+  assert.equal(f.state.stores[0].db.prepare('SELECT COUNT(*) AS n FROM shelf_history').get().n, 0);
+});
+
+test('home refresh releases collected state after removal and a fresh collection carries no deleted history', async () => {
+  const shelf = new MemoryBookshelfRepository([book()]); const home = new HomeViewModel(catalog, shelf, account);
+  await home.refreshShelf(); assert.equal(home.isCollected(book()), true);
+  await shelf.removeBook(book().id); await home.refreshShelf(); assert.equal(home.isCollected(book()), false);
+  await home.addToShelf(book()); assert.equal(home.isCollected(book()), true); assert.equal((await shelf.listHistory()).length, 0);
+});
+
+for (const kind of ['memory','demo']) {
+  test(`${kind} shelf rejects late history after deletion and keeps normal history writes`, async () => {
+    const shelf = kind === 'memory' ? new MemoryBookshelfRepository([book()]) : new DemoBookshelfRepository(false);
+    const original = (await shelf.listBooks())[0], record = new ReadingRecord(original,0.25,'page:2',100);
+    await shelf.saveReadingRecord(record); assert.equal((await shelf.getReadingRecord(original.id)).progress,0.25);
+    await shelf.removeBook(original.id);
+    await assert.rejects(shelf.saveReadingRecord(record),{code:'INVALID_READING_RECORD'});
+    assert.equal(await shelf.getReadingRecord(original.id),undefined);
+    assert.equal((await shelf.listHistory()).some(item => item.book.id === original.id),false);
+    await shelf.addBook(original.asBookmark()); assert.equal(await shelf.getReadingRecord(original.id),undefined);
+    await shelf.saveReadingRecord(new ReadingRecord(original,0.75,'page:7',200));
+    assert.equal((await shelf.getReadingRecord(original.id)).progress,0.75);
+  });
 }
 
 test('persistent shelf restores ordered public metadata after closing and reopening SQLite', async t => {

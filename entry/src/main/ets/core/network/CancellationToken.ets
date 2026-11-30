@@ -1,4 +1,6 @@
-export class CancellationToken {
+import { DownloadSignal } from '../../domain/service/BookFileStore';
+
+export class CancellationToken implements DownloadSignal {
   private stopped: boolean = false;
   private listeners: (() => void)[] = [];
 

@@ -18,16 +18,18 @@ import { ReaderTheme } from '../shared/theme/ReaderTheme';
 struct Index {
   @State private activeTab: number = 0;
   @State private readerVisible: boolean = false;
+  @State private shelfDragging: boolean = false;
   @State private detailsVisible: boolean = false;
   @State private detailsOpening: boolean = false;
   @State private detailsPreparing: boolean = false;
   private detailsOpenVersion: number = 0;
+  private readerOpenVersion: number = 0;
   @State private pageWidth: number = 1000;
   @State private homeViewModel: HomeViewModel = new HomeViewModel(
     appContainer.catalog, appContainer.bookshelf, appContainer.account);
   @State private bookshelfViewModel: BookshelfViewModel = new BookshelfViewModel(
-    appContainer.bookshelf, appContainer.importer, appContainer.downloader);
-  @State private readerViewModel: ReaderViewModel = new ReaderViewModel(appContainer.bookshelf);
+    appContainer.bookshelf, appContainer.importer, appContainer.downloader, appContainer.files);
+  @State private readerViewModel: ReaderViewModel = new ReaderViewModel(appContainer.bookshelf, appContainer.files);
   @State private detailsViewModel: BookDetailsViewModel = new BookDetailsViewModel(
     appContainer.catalog, appContainer.bookshelf);
   private loginController: CustomDialogController = new CustomDialogController({
@@ -44,6 +46,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.readerOpenVersion++;
     this.detailsOpenVersion++;
     this.detailsViewModel.close();
     this.loginController.close();
@@ -51,14 +54,20 @@ struct Index {
   }
 
   private async openBook(book: Book): Promise<void> {
-    if (await this.readerViewModel.open(book)) {
+    const version = ++this.readerOpenVersion;
+    const opened = await this.readerViewModel.open(book);
+    if (version !== this.readerOpenVersion) return;
+    if (opened) {
       this.readerVisible = true;
     } else {
+      const invalid = this.readerViewModel.invalidLocalFile;
+      if (invalid) this.bookshelfViewModel.invalidateLocalFile(book.id, invalid);
       this.bookshelfViewModel.message = this.readerViewModel.message;
     }
   }
 
   private closeReader(): void {
+    this.readerOpenVersion++;
     this.readerVisible = false;
     this.activeTab = 1;
     this.bookshelfViewModel.load();
@@ -190,6 +199,7 @@ struct Index {
     .onClick(() => {
       this.activeTab = index;
       if (index === 1) this.bookshelfViewModel.load();
+      else this.homeViewModel.refreshShelf();
     })
   }
 
@@ -227,7 +237,8 @@ struct Index {
                 onOpenDetails: (book: Book) => this.openDetails(book) })
             } else {
               BookshelfPage({ viewModel: this.bookshelfViewModel, pageWidth: this.pageWidth, coverImages: appContainer.covers,
-                onOpenBook: (book: Book) => { this.openBook(book); } })
+                onOpenBook: (book: Book) => { this.openBook(book); },
+                onDragStateChange: (dragging: boolean) => { this.shelfDragging = dragging; } })
             }
           }
           .width('100%')
@@ -239,7 +250,7 @@ struct Index {
       // 保留列表作为淡入淡出的底层，避免切换时先露出一帧空背景。
       .enabled(!this.detailsOpening && !this.detailsVisible)
       .accessibilityLevel(this.detailsVisible ? 'no-hide-descendants' : 'auto')
-      if (!this.readerVisible && !this.detailsVisible) {
+      if (!this.readerVisible && !this.detailsVisible && !this.shelfDragging) {
         this.bottomNavigation()
       }
       if (this.detailsVisible) {

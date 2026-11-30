@@ -5,6 +5,7 @@ import { HttpHeaders, HttpOptions, HttpParameter, HttpResponse } from '../../cor
 import { Book } from '../../domain/model/Book';
 import { EapiEnvelope, readText } from './EapiTypes';
 import { EapiSessionStore } from './EapiSessionStore';
+import { DownloadSignal } from '../../domain/service/BookFileStore';
 
 export class EapiClient {
   readonly http: HttpClient;
@@ -27,14 +28,16 @@ export class EapiClient {
   }
 
   private async authenticated(path: string, fields?: HttpParameter[], allowAnonymous: boolean = false,
-    options: HttpOptions = {}): Promise<EapiEnvelope> {
+    options: HttpOptions = {}, download: boolean = false): Promise<EapiEnvelope> {
+    if (options.cancellation?.cancelled) throw new HttpError(HttpErrorCode.Cancelled);
     await this.sessions.restore();
+    if (options.cancellation?.cancelled) throw new HttpError(HttpErrorCode.Cancelled);
     const signedIn = this.sessions.display !== undefined;
     const headers: HttpHeaders = allowAnonymous && !signedIn ? {} : this.sessions.headers();
     const version = this.sessions.version;
     const authMessage = signedIn ? '登录已失效，请重新登录。' : '此操作需要登录，请先在首页登录。';
     const requestOptions: HttpOptions = { headers: headers, acceptedStatuses: [401, 403],
-      connectTimeoutMs: options.connectTimeoutMs, readTimeoutMs: options.readTimeoutMs };
+      connectTimeoutMs: options.connectTimeoutMs, readTimeoutMs: options.readTimeoutMs, cancellation: options.cancellation };
     let response: HttpResponse;
     try {
       response = fields ? await this.http.postForm(path, fields, requestOptions) : await this.http.get(path, requestOptions);
@@ -66,6 +69,9 @@ export class EapiClient {
         await this.sessions.clear();
         throw new AppError('AUTH_REQUIRED', authMessage);
       }
+      if (download && /download.{0,30}(limit|quota)|(?:limit|quota).{0,30}download|daily.{0,20}limit|下载.{0,12}(额度|上限|次数)/i.test(readText(result.error))) {
+        throw new AppError('DOWNLOAD_LIMIT', '当前下载额度已用尽，请稍后再试。');
+      }
       if (response.status === 403) throw new HttpError(HttpErrorCode.Status, 403);
       throw new AppError('REMOTE_REJECTED', '书源未接受请求，请检查账户状态或稍后重试。');
     }
@@ -86,8 +92,9 @@ export class EapiClient {
     return this.authenticated(this.bookPath(book), undefined, true, { connectTimeoutMs: 30000, readTimeoutMs: 60000 });
   }
 
-  async getDownloadLink(book: Book): Promise<string> {
-    const result = await this.get(`${this.bookPath(book)}/file`);
+  async getDownloadLink(book: Book, cancellation?: DownloadSignal): Promise<string> {
+    const result = await this.authenticated(`${this.bookPath(book)}/file`, undefined, false,
+      { cancellation: cancellation, connectTimeoutMs: 30000, readTimeoutMs: 60000 }, true);
     const link = readText(result.file?.downloadLink) || readText(result.downloadLink) || readText(result.url) || readText(result.link);
     const url = /^[a-z][a-z0-9+.-]*:/i.test(link) ? link :
       link.startsWith('//') ? '' : `${this.http.baseUrl}/${link.replace(/^\//, '')}`;

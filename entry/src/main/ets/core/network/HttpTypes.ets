@@ -1,4 +1,4 @@
-import { CancellationToken } from './CancellationToken';
+import { DownloadSignal } from '../../domain/service/BookFileStore';
 import { HttpError, HttpErrorCode } from './HttpError';
 
 export enum HttpMethod { GET = 'GET', POST = 'POST', PUT = 'PUT', DELETE = 'DELETE', HEAD = 'HEAD' }
@@ -19,7 +19,7 @@ export interface HttpOptions {
   connectTimeoutMs?: number;
   readTimeoutMs?: number;
   responseType?: HttpResponseType;
-  cancellation?: CancellationToken;
+  cancellation?: DownloadSignal;
   acceptedStatuses?: number[];
 }
 
@@ -40,12 +40,15 @@ export class PreparedHttpRequest {
   readonly readTimeoutMs: number;
   readonly maxResponseBytes: number;
   readonly responseType: HttpResponseType;
+  readonly transferTimeoutMs: number;
 
   constructor(url: string, method: HttpMethod, headers: HttpHeaders, body: HttpBody | undefined,
-    connectTimeoutMs: number, readTimeoutMs: number, maxResponseBytes: number, responseType: HttpResponseType) {
+    connectTimeoutMs: number, readTimeoutMs: number, maxResponseBytes: number, responseType: HttpResponseType,
+    transferTimeoutMs: number = 0) {
     this.url = url; this.method = method; this.headers = headers; this.body = body;
     this.connectTimeoutMs = connectTimeoutMs; this.readTimeoutMs = readTimeoutMs;
     this.maxResponseBytes = maxResponseBytes; this.responseType = responseType;
+    this.transferTimeoutMs = transferTimeoutMs;
   }
 }
 
@@ -71,12 +74,49 @@ export class HttpResponse {
 }
 
 export interface HttpTransport {
-  send(request: PreparedHttpRequest, cancellation?: CancellationToken): Promise<HttpResponse>;
+  send(request: PreparedHttpRequest, cancellation?: DownloadSignal): Promise<HttpResponse>;
+  stream?(request: PreparedHttpRequest, sink: HttpStreamSink, cancellation?: DownloadSignal): Promise<HttpStreamResponse>;
+}
+
+export interface HttpStreamSink {
+  // 同步接收一个分块，调用结束后释放分块，不在 JS 中累计整本文件。
+  write(chunk: ArrayBuffer): void;
+  headers?: (headers: HttpResponseHeaders) => void;
+}
+
+export interface HttpStreamOptions extends HttpOptions {
+  maxBytes?: number;
+  // 流式请求的总传输时限；不覆盖显式指定的 SDK readTimeoutMs。
+  transferTimeoutMs?: number;
+  onProgress?: (receivedBytes: number, totalBytes: number) => void;
+}
+
+export class HttpStreamResponse {
+  readonly status: number;
+  readonly headers: HttpResponseHeaders;
+  readonly receivedBytes: number;
+  constructor(status: number, headers: HttpResponseHeaders, receivedBytes: number) {
+    this.status = status; this.headers = headers; this.receivedBytes = receivedBytes;
+  }
+}
+
+export function responseHeader(headers: HttpResponseHeaders, name: string): string {
+  let result: string | undefined = undefined;
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() !== name.toLowerCase()) continue;
+    const value = headers[key];
+    const values = Array.isArray(value) ? value : [value];
+    for (const item of values) {
+      if (typeof item !== 'string' || (result !== undefined && item !== result)) throw new HttpError(HttpErrorCode.InvalidResponse);
+      result = item;
+    }
+  }
+  return result ?? '';
 }
 
 // Pure-logic callers must inject a transport; this fallback never fabricates a response.
 export class UnconfiguredHttpTransport implements HttpTransport {
-  async send(_request: PreparedHttpRequest, _cancellation?: CancellationToken): Promise<HttpResponse> {
+  async send(_request: PreparedHttpRequest, _cancellation?: DownloadSignal): Promise<HttpResponse> {
     throw new HttpError(HttpErrorCode.NotConfigured);
   }
 }

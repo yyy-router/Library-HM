@@ -16,6 +16,8 @@ import { BookDownloader } from '../domain/service/BookDownloader';
 import { UnavailableBookDownloader } from '../data/local/UnavailableBookDownloader';
 import { CoverImageRepository, ImageSourceEncoder } from '../domain/service/CoverImageRepository';
 import { HttpCoverImageRepository } from '../data/remote/HttpCoverImageRepository';
+import { BookFileStore } from '../domain/service/BookFileStore';
+import { EapiBookDownloader } from '../data/remote/EapiBookDownloader';
 
 // 应用级装配入口：后续只在这里替换真实网络、文件与持久化实现。
 export class AppContainer {
@@ -27,10 +29,11 @@ export class AppContainer {
   readonly importer: FileImporter;
   readonly downloader: BookDownloader;
   readonly covers: CoverImageRepository | undefined;
+  readonly files: BookFileStore | undefined;
 
   constructor(transport: HttpTransport = new UnconfiguredHttpTransport(), baseUrl: string = AppConfig.API_BASE_URL,
     vault: SessionVault = new MemorySessionVault(), imageEncoder?: ImageSourceEncoder,
-    bookshelf: BookshelfRepository = new MemoryBookshelfRepository()) {
+    bookshelf: BookshelfRepository = new MemoryBookshelfRepository(), files?: BookFileStore) {
     const config = new HttpConfig();
     config.baseUrl = baseUrl;
     config.headers = { 'accept': 'application/json', 'source': 'android' };
@@ -40,7 +43,10 @@ export class AppContainer {
     this.bookshelf = bookshelf;
     this.account = new EapiAccountRepository(this.api);
     this.importer = new UnavailableFileImporter();
-    this.downloader = new UnavailableBookDownloader();
+    this.files = files;
+    const fileConfig = new HttpConfig();
+    fileConfig.headers = { 'accept': 'application/pdf,application/epub+zip,application/octet-stream', 'accept-encoding': 'identity' };
+    this.downloader = files ? new EapiBookDownloader(this.api, new HttpClient(transport, fileConfig), files) : new UnavailableBookDownloader();
     const imageConfig = new HttpConfig();
     imageConfig.headers = { 'accept': 'image/jpeg,image/png,image/webp' };
     imageConfig.maxResponseBytes = 1024 * 1024;

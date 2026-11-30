@@ -73,6 +73,21 @@ export class PersistentBookshelfRepository implements BookshelfRepository {
     });
   }
 
+  removeBook(bookId: string): Promise<Book | undefined> {
+    return this.run(async () => {
+      let removed: Book | undefined = undefined;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const rows = await this.database.query('SELECT book_id, metadata FROM shelf_books WHERE book_id = ?', [bookId]);
+        if (rows.length === 0) return removed;
+        removed = this.decodeBook(rows[0]);
+        // 比较快照，避免清理掉并发登记之后的文件；触发器同时删除历史。
+        await this.database.execute('DELETE FROM shelf_books WHERE book_id = ? AND metadata = ?', [bookId, rows[0].metadata]);
+      }
+      if (!(await this.findBook(bookId))) return removed;
+      throw new AppError('BOOKSHELF_BUSY', '书架信息正在更新，请稍后重试删除。');
+    });
+  }
+
   getReadingRecord(bookId: string): Promise<ReadingRecord | undefined> {
     return this.run(async () => {
       const rows = await this.database.query('SELECT b.book_id, b.metadata, h.progress, h.locator, h.updated_at ' +
@@ -88,8 +103,10 @@ export class PersistentBookshelfRepository implements BookshelfRepository {
         !Number.isFinite(record.updatedAt) || record.updatedAt <= 0 || !record.locator || record.locator.startsWith('demo:')) {
         throw new AppError('INVALID_READING_RECORD', '有效本地文件和真实阅读位置就绪后才能保存进度。');
       }
-      await this.database.execute('INSERT OR REPLACE INTO shelf_history (book_id, progress, locator, updated_at) VALUES (?, ?, ?, ?)',
-        [book.id, record.progress, record.locator, record.updatedAt]);
+      await this.database.execute('INSERT OR REPLACE INTO shelf_history (book_id, progress, locator, updated_at) ' +
+        'SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM shelf_books WHERE book_id = ?)',
+        [book.id, record.progress, record.locator, record.updatedAt, book.id]);
+      if (!(await this.findBook(book.id))) throw new AppError('INVALID_READING_RECORD', '书籍已从书架移除，无法保存阅读进度。');
     });
   }
 
