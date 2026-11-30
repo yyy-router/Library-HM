@@ -224,6 +224,14 @@ export class BookshelfViewModel {
     this.applyFilters();
   }
 
+  invalidateLocalFile(bookId: string, file: LocalBookFile): void {
+    const current = this.books.find((book: Book) => book.id === bookId);
+    if (!current?.localFile || current.localFile.uri !== file.uri || current.localFile.size !== file.size) return;
+    this.dataVersion++;
+    this.books = this.books.map((book: Book) => book.id === bookId ? book.asBookmark() : book);
+    this.applyFilters();
+  }
+
   setSort(sort: ShelfSort): void {
     this.sort = sort;
     this.applyFilters();

@@ -615,6 +615,43 @@ test('reader opening a newer unavailable book clears pending state and ignores t
   verify.resolve(true); assert.equal(await old, false); assert.equal(reader.busy, false); assert.match(reader.message, /尚无本地文件/);
 });
 
+test('failed reader file checks invalidate only the stale local file and immediately allow a new download', async () => {
+  const next = new LocalBookFile('/sandbox/books/replacement.pdf',200,'PDF'); let requests = 0;
+  const f = shelfFixture({ download: async () => { requests++; f.files.state.ready = true; return next; } });
+  await f.repository.saveLocalFile(f.original.id,localFile()); await f.shelf.load();
+  const model = f.shelf.itemFor(f.original.id), rowKey = f.shelf.rows(3)[0].id;
+  f.files.state.ready = false;
+  const reader = new ReaderViewModel(f.repository,f.files);
+  assert.equal(await reader.open(model.book),false); assert.equal(reader.invalidLocalFile.uri,localFile().uri);
+  f.shelf.invalidateLocalFile(f.original.id,reader.invalidLocalFile);
+  assert.equal(f.shelf.books[0].hasLocalFile(),false); assert.equal(f.shelf.history[0].progress,0.4);
+  assert.equal(f.shelf.entries[0].download.state,DownloadState.NotDownloaded);
+  assert.equal(f.shelf.itemFor(f.original.id),model); assert.equal(f.shelf.rows(3)[0].id,rowKey);
+  assert.equal((await f.repository.listBooks())[0].localFile.uri,localFile().uri,'invalidation must not erase persisted metadata or history');
+  await f.shelf.downloadBook(model.book);
+  assert.equal(requests,1); assert.equal(model.book.localFile.uri,next.uri); assert.equal(model.download.state,DownloadState.Downloaded);
+  f.shelf.invalidateLocalFile(f.original.id,localFile());
+  assert.equal(model.book.localFile.uri,next.uri,'a late invalidation must not remove the replacement file');
+  assert.equal(await reader.open(model.book),true); assert.equal(reader.invalidLocalFile,undefined);
+  assert.equal((await f.repository.listHistory())[0].progress,0.4);
+});
+
+test('reader failure results distinguish missing files from history errors and ignore stale failed verification', async () => {
+  const f = shelfFixture({ download: async () => localFile() });
+  await f.repository.saveLocalFile(f.original.id,localFile()); await f.shelf.load();
+  f.repository.getReadingRecord = async () => { throw new Error('history unavailable'); };
+  const reader = new ReaderViewModel(f.repository,f.files);
+  assert.equal(await reader.open(f.shelf.books[0]),false); assert.equal(reader.invalidLocalFile,undefined);
+  assert.equal(f.shelf.books[0].hasLocalFile(),true);
+  const oldCheck = deferred(); let checks = 0;
+  f.files.verify = async () => ++checks === 1 ? oldCheck.promise : true;
+  f.repository.getReadingRecord = async () => undefined;
+  const stale = reader.open(f.shelf.books[0]); const newer = selected => new Book('new-book','另一册','',BookFormat.PDF,'','',false).withLocalFile(selected);
+  assert.equal(await reader.open(newer(new LocalBookFile('/sandbox/books/new.pdf',300,'PDF'))),true);
+  oldCheck.resolve(false); assert.equal(await stale,false); assert.equal(reader.invalidLocalFile,undefined);
+  assert.equal(reader.book.id,'new-book'); assert.equal(reader.message,'');
+});
+
 test('download progress and terminal states preserve row keys and card identity while publishing current values', async t => {
   let now = 1000; t.mock.method(Date, 'now', () => now);
   const transfer = deferred(), registration = deferred(), saving = deferred(); let report;

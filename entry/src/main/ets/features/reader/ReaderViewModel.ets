@@ -2,6 +2,7 @@ import { Book, BookFormat } from '../../domain/model/Book';
 import { ReadingRecord } from '../../domain/model/ReadingRecord';
 import { BookshelfRepository } from '../../domain/repository/BookshelfRepository';
 import { BookFileStore } from '../../domain/service/BookFileStore';
+import { LocalBookFile } from '../../domain/model/LocalBookFile';
 
 @Observed
 export class ReaderViewModel {
@@ -9,6 +10,7 @@ export class ReaderViewModel {
   progress: number = 0;
   busy: boolean = false;
   message: string = '';
+  invalidLocalFile: LocalBookFile | undefined = undefined;
   private readonly repository: BookshelfRepository;
   private readonly files: BookFileStore | undefined;
   private version: number = 0;
@@ -23,6 +25,7 @@ export class ReaderViewModel {
     this.book = book;
     this.progress = 0;
     this.message = '';
+    this.invalidLocalFile = undefined;
     this.busy = false;
     if (!book.hasLocalFile()) {
       this.message = '这本书尚无本地文件，请先在书架下载，或导入本地文件。';
@@ -31,7 +34,10 @@ export class ReaderViewModel {
     this.busy = true;
     try {
       if (this.files && !(await this.files.verify(book.localFile!))) {
-        if (version === this.version) this.message = '本地文件已丢失或大小变化，请返回书架重新下载。';
+        if (version === this.version) {
+          this.invalidLocalFile = book.localFile;
+          this.message = '本地文件已丢失或大小变化，请在书架重新下载。';
+        }
         return false;
       }
       if (version !== this.version) return false;

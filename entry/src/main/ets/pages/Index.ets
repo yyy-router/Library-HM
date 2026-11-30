@@ -23,6 +23,7 @@ struct Index {
   @State private detailsOpening: boolean = false;
   @State private detailsPreparing: boolean = false;
   private detailsOpenVersion: number = 0;
+  private readerOpenVersion: number = 0;
   @State private pageWidth: number = 1000;
   @State private homeViewModel: HomeViewModel = new HomeViewModel(
     appContainer.catalog, appContainer.bookshelf, appContainer.account);
@@ -45,6 +46,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.readerOpenVersion++;
     this.detailsOpenVersion++;
     this.detailsViewModel.close();
     this.loginController.close();
@@ -52,14 +54,20 @@ struct Index {
   }
 
   private async openBook(book: Book): Promise<void> {
-    if (await this.readerViewModel.open(book)) {
+    const version = ++this.readerOpenVersion;
+    const opened = await this.readerViewModel.open(book);
+    if (version !== this.readerOpenVersion) return;
+    if (opened) {
       this.readerVisible = true;
     } else {
+      const invalid = this.readerViewModel.invalidLocalFile;
+      if (invalid) this.bookshelfViewModel.invalidateLocalFile(book.id, invalid);
       this.bookshelfViewModel.message = this.readerViewModel.message;
     }
   }
 
   private closeReader(): void {
+    this.readerOpenVersion++;
     this.readerVisible = false;
     this.activeTab = 1;
     this.bookshelfViewModel.load();
