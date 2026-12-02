@@ -93,6 +93,114 @@ function fixture(t) {
     createRepository: (clock = () => 1000) => new PersistentBookshelfRepository(createDatabase(), clock) };
 }
 
+test('page bookmarks persist notes across SQLite reopen, sort by page and update without duplicates or history changes',async t=>{
+  const f=fixture(t);let now=100;const shelf=f.createRepository(()=>now);
+  const selected=book('bookmark').withLocalFile(new LocalBookFile('/sandbox/books/mark.pdf',100,'PDF'));
+  const other=book('other').withLocalFile(new LocalBookFile('/sandbox/books/other.pdf',100,'PDF'));
+  await shelf.addBook(selected);await shelf.addBook(other);
+  await shelf.saveReadingRecord(new ReadingRecord(selected,0.25,'pdf:v1:4:20',50));
+  const first=await shelf.savePageBookmark(selected.id,12,'  重点\n带有引号的备注 \' ?; DROP TABLE shelf_books; --  ');
+  now=200;await shelf.savePageBookmark(selected.id,2,'');await shelf.savePageBookmark(other.id,12,'另一本书');
+  now=300;const updated=await shelf.savePageBookmark(selected.id,12,'新的备注');
+  assert.equal(first.createdAt,100);assert.equal(updated.createdAt,100);assert.equal(updated.updatedAt,300);
+  assert.equal((await shelf.listPageBookmarks(selected.id)).length,2);
+  assert.equal((await shelf.getReadingRecord(selected.id)).locator,'pdf:v1:4:20');
+  f.close();const restored=f.createRepository(),marks=await restored.listPageBookmarks(selected.id);
+  assert.deepEqual(Array.from(marks,item=>item.pageIndex),[2,12]);assert.deepEqual(Array.from(marks,item=>item.note),['','新的备注']);
+  assert.equal((await restored.listPageBookmarks(other.id))[0].note,'另一本书');assert.equal((await restored.listBooks()).length,2);
+  await restored.removePageBookmark(selected.id,2);await restored.removePageBookmark(selected.id,2);
+  assert.equal((await restored.listPageBookmarks(selected.id)).length,1);
+  f.close();assert.equal((await f.createRepository().listPageBookmarks(selected.id))[0].pageIndex,12);
+});
+
+test('bookmark database upgrade preserves schema 1 books and history and rolls back failed migration',async t=>{
+  const f=fixture(t),shelf=f.createRepository();
+  const selected=book().withLocalFile(new LocalBookFile('/sandbox/books/old.pdf',100,'PDF'));
+  await shelf.addBook(selected);await shelf.saveReadingRecord(new ReadingRecord(selected,0.5,'pdf:v1:4:10',100));
+  f.state.stores[0].db.exec('DROP TRIGGER shelf_books_delete_bookmarks; DROP TABLE page_bookmarks; PRAGMA user_version = 1');f.close();
+  f.state.failSql='CREATE TRIGGER IF NOT EXISTS shelf_books_delete_bookmarks';
+  await assert.rejects(f.createRepository().listBooks(),{code:'BOOKSHELF_STORAGE'});
+  const unchanged=new DatabaseSync(f.filename);
+  try {
+    assert.equal(unchanged.prepare('PRAGMA user_version').get().user_version,1);
+    assert.equal(unchanged.prepare('SELECT COUNT(*) AS n FROM shelf_books').get().n,1);
+    assert.equal(unchanged.prepare('SELECT locator FROM shelf_history').get().locator,'pdf:v1:4:10');
+    assert.equal(unchanged.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='page_bookmarks'").get().n,0);
+  }finally{unchanged.close();}
+  f.state.failSql='';const upgraded=f.createRepository();
+  assert.equal((await upgraded.listBooks()).length,1);assert.equal((await upgraded.listHistory())[0].progress,0.5);
+  assert.equal(f.state.stores.at(-1).version,2);assert.equal((await upgraded.listPageBookmarks(selected.id)).length,0);
+  await upgraded.savePageBookmark(selected.id,4,'升级后备注');
+  f.close();assert.equal((await f.createRepository().listPageBookmarks(selected.id))[0].note,'升级后备注');
+});
+
+test('removing a book atomically removes its bookmarks and history and retains other books marks',async t=>{
+  const f=fixture(t),shelf=f.createRepository();
+  const a=book('a').withLocalFile(new LocalBookFile('/sandbox/books/a.pdf',100,'PDF'));
+  const b=book('b').withLocalFile(new LocalBookFile('/sandbox/books/b.pdf',100,'PDF'));
+  await shelf.addBook(a);await shelf.addBook(b);await shelf.savePageBookmark(a.id,0,'A');await shelf.savePageBookmark(b.id,0,'B');
+  await shelf.saveReadingRecord(new ReadingRecord(a,0.1,'pdf:v1:0:10',100));
+  const sql=f.state.stores[0].db;
+  sql.exec("CREATE TRIGGER fail_mark_delete BEFORE DELETE ON page_bookmarks BEGIN SELECT RAISE(ABORT,'synthetic'); END");
+  await assert.rejects(shelf.removeBook(a.id),{code:'BOOKSHELF_STORAGE'});
+  assert.equal((await shelf.listBooks()).length,2);assert.equal((await shelf.listPageBookmarks(a.id))[0].note,'A');
+  assert.equal((await shelf.getReadingRecord(a.id)).locator,'pdf:v1:0:10');
+  sql.exec('DROP TRIGGER fail_mark_delete');await shelf.removeBook(a.id);
+  assert.equal((await shelf.listPageBookmarks(a.id)).length,0);assert.equal(await shelf.getReadingRecord(a.id),undefined);
+  assert.equal((await shelf.listPageBookmarks(b.id))[0].note,'B');
+  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM page_bookmarks').get().n,1);
+  await shelf.addBook(a);assert.equal((await shelf.listPageBookmarks(a.id)).length,0);
+});
+
+test('a late bookmark save cannot create an orphan after a concurrent book deletion',async t=>{
+  const f=fixture(t),database=f.createDatabase(),other=f.createRepository();let once=true;
+  const selected=book().withLocalFile(new LocalBookFile('/sandbox/books/late.pdf',100,'PDF'));
+  const execute=database.execute.bind(database);
+  database.execute=async(sql,args)=>{
+    if(once&&sql.startsWith('INSERT INTO page_bookmarks')){once=false;await other.removeBook(selected.id);}
+    return execute(sql,args);
+  };
+  const shelf=new PersistentBookshelfRepository(database);await shelf.addBook(selected);
+  await assert.rejects(shelf.savePageBookmark(selected.id,3,'迟到的备注'),{code:'INVALID_BOOKMARK'});
+  assert.equal(f.state.stores[0].db.prepare('SELECT COUNT(*) AS n FROM page_bookmarks').get().n,0);
+});
+
+test('bookmark storage failures retain committed notes and support retry without exposing private details',async t=>{
+  const f=fixture(t),shelf=f.createRepository();const selected=book().withLocalFile(new LocalBookFile('/sandbox/books/failure.pdf',100,'PDF'));
+  await shelf.addBook(selected);await shelf.savePageBookmark(selected.id,1,'保留的备注');
+  f.state.failSql='INSERT INTO page_bookmarks';
+  await assert.rejects(shelf.savePageBookmark(selected.id,1,'失败的修改'),{code:'BOOKSHELF_STORAGE'});
+  assert.equal((await shelf.listPageBookmarks(selected.id))[0].note,'保留的备注');
+  f.state.failSql='DELETE FROM page_bookmarks';await assert.rejects(shelf.removePageBookmark(selected.id,1),{code:'BOOKSHELF_STORAGE'});
+  assert.equal((await shelf.listPageBookmarks(selected.id)).length,1);
+  f.state.failSql='';await shelf.savePageBookmark(selected.id,1,'重试的备注');
+  assert.equal((await shelf.listPageBookmarks(selected.id))[0].note,'重试的备注');
+});
+
+test('invalid bookmark pages, oversized notes and corrupt stored marks are rejected without clearing records',async t=>{
+  const f=fixture(t),shelf=f.createRepository();const selected=book().withLocalFile(new LocalBookFile('/sandbox/books/limits.pdf',100,'PDF'));
+  await shelf.addBook(selected);await shelf.savePageBookmark(selected.id,0,'原备注');
+  for(const page of [-1,0.5,NaN,Infinity,Number.MAX_SAFE_INTEGER+1])await assert.rejects(shelf.savePageBookmark(selected.id,page,''),{code:'INVALID_BOOKMARK'});
+  await assert.rejects(shelf.savePageBookmark(selected.id,1,'长'.repeat(2001)),{code:'INVALID_BOOKMARK'});
+  await assert.rejects(shelf.savePageBookmark('missing',1,''),{code:'INVALID_BOOKMARK'});
+  assert.equal((await shelf.listPageBookmarks(selected.id)).length,1);
+  f.state.stores[0].db.prepare('UPDATE page_bookmarks SET created_at = ?').run('broken');
+  await assert.rejects(shelf.listPageBookmarks(selected.id),{code:'BOOKMARK_DATA'});
+  assert.equal(f.state.stores[0].db.prepare('SELECT COUNT(*) AS n FROM page_bookmarks').get().n,1);
+});
+
+for(const kind of ['memory','demo'])test(`${kind} page bookmarks deduplicate, retain note edits and disappear with their book`,async()=>{
+  const shelf=kind==='memory'?new MemoryBookshelfRepository():new DemoBookshelfRepository(false);
+  const selected=book('notes').withLocalFile(new LocalBookFile('/sandbox/books/memory.pdf',100,'PDF'));await shelf.addBook(selected);
+  await shelf.savePageBookmark(selected.id,5,'第一次');await shelf.savePageBookmark(selected.id,5,'第二次');
+  await shelf.savePageBookmark(selected.id,1,'');const items=await shelf.listPageBookmarks(selected.id);
+  assert.deepEqual(items.map(item=>item.pageIndex),[1,5]);assert.equal(items[1].note,'第二次');
+  items.length=0;assert.equal((await shelf.listPageBookmarks(selected.id)).length,2);
+  await shelf.removePageBookmark(selected.id,1);assert.equal((await shelf.listPageBookmarks(selected.id)).length,1);
+  await shelf.removeBook(selected.id);assert.equal((await shelf.listPageBookmarks(selected.id)).length,0);
+  await assert.rejects(shelf.savePageBookmark(selected.id,3,'late'),{code:'INVALID_BOOKMARK'});
+});
+
 test('actual PDF page events persist through SQLite reopen and immediately update shelf progress', async t => {
   const f = fixture(t), shelf = f.createRepository();
   const selected = book().withLocalFile(new LocalBookFile('/sandbox/books/read.pdf',100,'PDF'));
@@ -150,7 +258,7 @@ test('existing schema 1 gains deletion cleanup without clearing collections or h
   const f = fixture(t), shelf = f.createRepository();
   const selected = book().withLocalFile(new LocalBookFile('/sandbox/books/local.pdf', 100)); await shelf.addBook(selected);
   await shelf.saveReadingRecord(new ReadingRecord(selected, 0.4, 'page:2', 100));
-  f.state.stores[0].db.exec('DROP TRIGGER shelf_books_delete_history'); f.close();
+  f.state.stores[0].db.exec('DROP TRIGGER shelf_books_delete_history; PRAGMA user_version = 1'); f.close();
   const upgraded = f.createRepository(); assert.equal((await upgraded.listBooks()).length, 1);
   assert.equal((await upgraded.listHistory()).length, 1); await upgraded.removeBook(selected.id);
   assert.equal(f.state.stores.at(-1).db.prepare('SELECT COUNT(*) AS n FROM shelf_history').get().n, 0);
@@ -291,7 +399,7 @@ test('database initialization retries safely and rolls back a partial schema wit
   await assert.rejects(shelf.listBooks(), { code: 'BOOKSHELF_STORAGE' });
   f.state.failSql = '';
   await shelf.addBook(book()); assert.equal((await shelf.listBooks()).length, 1);
-  assert.equal(f.state.stores.at(-1).version, 1);
+  assert.equal(f.state.stores.at(-1).version, 2);
 });
 
 test('unsupported schema and corrupt metadata are reported without clearing the database; result sets always close', async t => {
@@ -304,7 +412,7 @@ test('unsupported schema and corrupt metadata are reported without clearing the 
   db.prepare('UPDATE shelf_books SET metadata = ?').run('{broken');
   await assert.rejects(shelf.listBooks(), { code: 'BOOKSHELF_DATA' });
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM shelf_books').get().count, 1);
-  db.exec('PRAGMA user_version = 2'); f.close();
+  db.exec('PRAGMA user_version = 3'); f.close();
   await assert.rejects(f.createRepository().listBooks(), { code: 'BOOKSHELF_STORAGE' });
   const reopened = new DatabaseSync(f.filename);
   try { assert.equal(reopened.prepare('SELECT metadata FROM shelf_books').get().metadata, '{broken'); }

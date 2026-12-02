@@ -19,6 +19,8 @@ const { MemoryReaderSettings } = load('data/local/MemoryReaderSettings.js');
 const { MemoryBookshelfRepository } = load('data/local/MemoryBookshelfRepository.js');
 const { ReaderViewModel } = load('features/reader/ReaderViewModel.js');
 const { AppError } = load('core/error/AppError.js');
+const { PageBookmark } = load('domain/model/PageBookmark.js');
+const { ReaderBookmarksViewModel } = load('features/reader/ReaderBookmarksViewModel.js');
 const book = (id = 'pdf') => new Book(id, '测试 PDF', '', BookFormat.PDF, '', '', false)
   .withLocalFile(new LocalBookFile(`/sandbox/books/${id}.pdf`, 100, 'PDF'));
 const files = { verify: async () => true };
@@ -84,7 +86,7 @@ test('reader document builder keeps the Index receiver when invoked by a child a
 test('reader control predicates read live readiness and page boundaries after initial loading', () => {
   const source=fs.readFileSync('entry/src/main/ets/features/reader/ReaderPage.ets','utf8').replace('struct ReaderPage','class ReaderPage');
   const parsed=ts.createSourceFile('reader-controls.ts',source,ts.ScriptTarget.Latest,true);
-  const expected=new Set(['上一页','下一页','跳转','−','＋','适应宽度','适应页面','阅读设置']), found=[];
+  const expected=new Set(['上一页','下一页','跳转','−','＋','适应宽度','适应页面','阅读设置','书签']), found=[];
   function visit(node) {
     if(ts.isCallExpression(node)&&ts.isPropertyAccessExpression(node.expression)&&node.expression.name.text==='action') {
       const label=node.arguments[0]?.text;
@@ -139,6 +141,85 @@ async function fixture(pages = 10, options = {}, settings) {
   assert.equal(await reader.open(selected), true); await reader.attach(driver); await reader.flush();
   return { selected, shelf, reader, driver };
 }
+
+test('reader bookmarks support empty notes, edits and exact navigation through actual page events',async()=>{
+  const f=await fixture();f.driver.page(5);f.reader.openBookmarks();await turn();
+  const marks=f.reader.bookmarks;assert.equal(marks.loaded,true);assert.equal(marks.editorPageIndex,5);
+  assert.equal(await marks.save(),true);assert.equal(marks.items[0].pageIndex,5);assert.equal(marks.items[0].note,'');
+  marks.draft='  关键内容\n第二行  ';assert.equal(marks.dirty,true);assert.equal(await marks.save(),true);
+  assert.equal(marks.items.length,1);assert.equal(marks.draft,'关键内容\n第二行');assert.equal(marks.dirty,false);
+  const marked=marks.items[0];f.driver.page(1);assert.equal(await f.reader.goToBookmark(marked),true);
+  await f.reader.flush();assert.equal(f.reader.pageIndex,5);assert.equal((await f.shelf.getReadingRecord(f.selected.id)).locator,'pdf:v1:5:10');
+  marks.close();await marks.open(f.selected.id,5,10);assert.equal(marks.draft,'关键内容\n第二行');
+});
+
+test('bookmark navigation rejects another book and stale pages without issuing invalid PDF commands',async()=>{
+  const f=await fixture();await f.reader.bookmarks.open(f.selected.id,0,10);
+  for(const mark of [new PageBookmark('another',1,'',100,100),new PageBookmark(f.selected.id,10,'',100,100),
+    new PageBookmark(f.selected.id,-1,'',100,100)])assert.equal(await f.reader.goToBookmark(mark),false);
+  assert.equal(f.driver.state.jumps.length,0);assert.equal(f.reader.pageIndex,0);
+  f.driver.goToPage=()=>{throw new Error('native busy');};
+  assert.equal(await f.reader.goToBookmark(new PageBookmark(f.selected.id,3,'',100,100)),false);
+  assert.equal(f.reader.pageIndex,0);
+});
+
+test('bookmark reads fail independently of PDF reading and retry successfully',async()=>{
+  const f=await fixture();let fail=true;const list=f.shelf.listPageBookmarks.bind(f.shelf);
+  f.shelf.listPageBookmarks=async id=>{if(fail)throw new Error('/private/read');return list(id);};
+  await f.reader.bookmarks.open(f.selected.id,0,10);
+  assert.equal(f.reader.ready,true);assert.equal(f.reader.bookmarks.loaded,false);assert.match(f.reader.bookmarks.message,/读取失败/);
+  assert.equal(await f.reader.bookmarks.save(),false);fail=false;await f.reader.bookmarks.load();assert.equal(f.reader.bookmarks.loaded,true);
+});
+
+test('failed bookmark writes and deletion preserve notes, drafts and list entries for retry',async()=>{
+  const f=await fixture(),marks=f.reader.bookmarks;await marks.open(f.selected.id,2,10);
+  marks.draft='原备注';await marks.save();const save=f.shelf.savePageBookmark.bind(f.shelf);
+  f.shelf.savePageBookmark=async()=>{throw new Error('/private/failure');};marks.draft='未保存的修改';
+  assert.equal(await marks.save(),false);assert.equal(marks.items[0].note,'原备注');assert.equal(marks.draft,'未保存的修改');
+  assert.equal(marks.dirty,true);assert.doesNotMatch(marks.message,/private/);f.shelf.savePageBookmark=save;
+  assert.equal(await marks.save(),true);assert.equal(marks.dirty,false);
+  const remove=f.shelf.removePageBookmark.bind(f.shelf);f.shelf.removePageBookmark=async()=>{throw new Error('disk');};
+  assert.equal(await marks.remove(marks.items[0]),false);assert.equal(marks.items.length,1);assert.equal(marks.draft,'未保存的修改');
+  f.shelf.removePageBookmark=remove;assert.equal(await marks.remove(marks.items[0]),true);
+  assert.equal(marks.items.length,0);assert.equal(marks.draft,'');
+});
+
+test('late bookmark list responses cannot populate the next book or a closed reader',async()=>{
+  const f=await fixture(),marks=f.reader.bookmarks,gate=deferred();
+  const list=f.shelf.listPageBookmarks.bind(f.shelf);f.shelf.listPageBookmarks=async id=>id===f.selected.id?gate.promise:list(id);
+  const pending=marks.open(f.selected.id,1,10);await turn();
+  const next=book('next-mark');await f.shelf.addBook(next);await marks.open(next.id,2,10);marks.draft='新书草稿';
+  gate.resolve([new PageBookmark(f.selected.id,1,'旧书',100,100)]);await pending;
+  assert.equal(marks.items.length,0);assert.equal(marks.draft,'新书草稿');assert.equal(marks.editorPageIndex,2);
+  f.reader.dispose();assert.equal(marks.loaded,false);assert.equal(marks.draft,'');
+});
+
+test('pending bookmark saves keep their captured book, block duplicate writes and do not overwrite a newer session',async()=>{
+  const f=await fixture(),marks=f.reader.bookmarks,gate=deferred();await marks.open(f.selected.id,3,10);
+  const save=f.shelf.savePageBookmark.bind(f.shelf);let writes=0;
+  f.shelf.savePageBookmark=async(...args)=>{writes++;await gate.promise;return save(...args);};
+  marks.draft='旧书备注';const pending=marks.save();assert.equal(await marks.save(),false);await turn();
+  const next=book('second-mark');await f.shelf.addBook(next);const opening=marks.open(next.id,1,10);
+  gate.resolve();await pending;await opening;assert.equal(writes,1);assert.equal(marks.saving,false);assert.equal(marks.items.length,0);
+  assert.equal((await f.shelf.listPageBookmarks(f.selected.id))[0].note,'旧书备注');assert.equal((await f.shelf.listPageBookmarks(next.id)).length,0);
+});
+
+test('bookmark close and reopen waits for prior saves and does not overwrite drafts edited while saving',async()=>{
+  const f=await fixture(),marks=f.reader.bookmarks,gate=deferred();await marks.open(f.selected.id,0,10);
+  const save=f.shelf.savePageBookmark.bind(f.shelf);f.shelf.savePageBookmark=async(...args)=>{await gate.promise;return save(...args);};
+  marks.draft='保存中的备注';const pending=marks.save();marks.draft='更晚的草稿';gate.resolve();await pending;
+  assert.equal(marks.draft,'更晚的草稿');assert.equal(marks.dirty,true);marks.discardDraft();assert.equal(marks.draft,'保存中的备注');
+  marks.close();await marks.open(f.selected.id,0,10);assert.equal(marks.draft,'保存中的备注');assert.equal(marks.dirty,false);
+});
+
+test('bookmark controls refuse invalid page contexts and oversized notes without touching storage',async()=>{
+  const f=await fixture(),marks=new ReaderBookmarksViewModel(f.shelf);
+  await marks.open(f.selected.id,20,10);assert.equal(marks.loaded,false);assert.equal(await marks.save(),false);
+  await marks.open(f.selected.id,0,10);marks.draft='多'.repeat(2001);assert.equal(await marks.save(),false);
+  assert.equal((await f.shelf.listPageBookmarks(f.selected.id)).length,0);
+  marks.draft='';await marks.save();marks.selectPage(-1);assert.equal(marks.editorPageIndex,0);
+  marks.selectPage(10);assert.equal(marks.editorPageIndex,0);
+});
 
 test('PDF locators preserve zero-based pages and reject malformed or unsafe stored locations', () => {
   for (const [page, count, progress] of [[0, 10, 0.1], [9, 10, 1], [0, 1, 1]]) {

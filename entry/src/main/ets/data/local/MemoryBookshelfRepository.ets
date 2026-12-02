@@ -2,11 +2,13 @@ import { AppError } from '../../core/error/AppError';
 import { Book } from '../../domain/model/Book';
 import { LocalBookFile } from '../../domain/model/LocalBookFile';
 import { ReadingRecord } from '../../domain/model/ReadingRecord';
+import { PageBookmark } from '../../domain/model/PageBookmark';
 import { BookshelfRepository } from '../../domain/repository/BookshelfRepository';
 
 export class MemoryBookshelfRepository implements BookshelfRepository {
   private books: Book[];
   private readonly history: Map<string, ReadingRecord> = new Map<string, ReadingRecord>();
+  private readonly pageBookmarks: Map<string, PageBookmark[]> = new Map<string, PageBookmark[]>();
 
   constructor(books: Book[] = [], history: ReadingRecord[] = []) {
     this.books = books.slice();
@@ -39,6 +41,7 @@ export class MemoryBookshelfRepository implements BookshelfRepository {
     const book = this.books.find((item: Book) => item.id === bookId);
     this.books = this.books.filter((item: Book) => item.id !== bookId);
     this.history.delete(bookId);
+    this.pageBookmarks.delete(bookId);
     return book;
   }
   async saveReadingRecord(record: ReadingRecord): Promise<void> {
@@ -46,5 +49,21 @@ export class MemoryBookshelfRepository implements BookshelfRepository {
       throw new AppError('INVALID_READING_RECORD', '书籍已从书架移除，无法保存阅读进度。');
     }
     this.history.set(record.book.id, record);
+  }
+
+  async listPageBookmarks(bookId: string): Promise<PageBookmark[]> { return (this.pageBookmarks.get(bookId) ?? []).slice(); }
+  async savePageBookmark(bookId: string, pageIndex: number, note: string): Promise<PageBookmark> {
+    if (!PageBookmark.validDraft(bookId, pageIndex, note) || !this.books.find((item: Book) => item.id === bookId)?.hasLocalFile()) {
+      throw new AppError('INVALID_BOOKMARK', '无法标记此页，请确认书籍仍在书架且备注不超过 2000 字。');
+    }
+    const previous = this.pageBookmarks.get(bookId) ?? [], now = Date.now();
+    const original = previous.find((item: PageBookmark) => item.pageIndex === pageIndex);
+    const bookmark = new PageBookmark(bookId, pageIndex, note.trim(), original?.createdAt ?? now, now);
+    this.pageBookmarks.set(bookId, previous.filter((item: PageBookmark) => item.pageIndex !== pageIndex).concat([bookmark])
+      .sort((a: PageBookmark, b: PageBookmark) => a.pageIndex - b.pageIndex));
+    return bookmark;
+  }
+  async removePageBookmark(bookId: string, pageIndex: number): Promise<void> {
+    this.pageBookmarks.set(bookId, (this.pageBookmarks.get(bookId) ?? []).filter((item: PageBookmark) => item.pageIndex !== pageIndex));
   }
 }

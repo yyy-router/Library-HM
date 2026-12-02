@@ -2,6 +2,7 @@ import { ReaderViewModel } from './ReaderViewModel';
 import { ReaderTheme } from '../../shared/theme/ReaderTheme';
 import { ReaderSettingsDialog } from './ReaderSettingsDialog';
 import { PdfViewMode } from '../../domain/service/PdfReader';
+import { ReaderBookmarksDialog } from './ReaderBookmarksDialog';
 
 @Component
 export struct ReaderPage {
@@ -11,12 +12,39 @@ export struct ReaderPage {
   @BuilderParam document: () => void = this.emptyDocument;
   onBack: () => void = () => {};
   @State private jumpPage: string = '';
+  private bookmarksVisible: boolean = false;
+  private viewportWidth: number = 0;
+  private viewportHeight: number = 0;
+  private bookmarkOpeningWidth: number = 0;
+  private bookmarksController: CustomDialogController = new CustomDialogController({
+    builder: ReaderBookmarksDialog({ viewModel: this.viewModel.bookmarks, reader: this.viewModel,
+      onClose: (): void => { this.requestCloseBookmarks(); } }),
+    customStyle: true, alignment: DialogAlignment.Center, autoCancel: false,
+    onWillDismiss: (): void => { this.requestCloseBookmarks(); }
+  });
   private settingsController: CustomDialogController = new CustomDialogController({
     builder: ReaderSettingsDialog({ viewModel: this.viewModel, onClose: (): void => { this.settingsController.close(); } }),
     customStyle: true, alignment: DialogAlignment.Center, autoCancel: true
   });
 
-  aboutToDisappear(): void { this.settingsController.close(); }
+  aboutToDisappear(): void { this.settingsController.close(); this.closeBookmarks(); }
+
+  private closeBookmarks(): void {
+    this.bookmarksController.close(); this.viewModel.bookmarks.close(); this.bookmarksVisible = false;
+    if (Math.abs(this.viewportWidth - this.bookmarkOpeningWidth) >= 1) {
+      this.viewModel.updateViewport(this.viewportWidth, this.viewportHeight);
+    }
+  }
+  private requestCloseBookmarks(): void {
+    if (this.viewModel.bookmarks.saving) return;
+    if (!this.viewModel.bookmarks.dirty) { this.closeBookmarks(); return; }
+    const session = this.viewModel.bookmarks.session;
+    this.getUIContext().showAlertDialog({ title: '备注尚未保存', message: '放弃修改并关闭书签？',
+      primaryButton: { value: '继续编辑', action: (): void => {} },
+      secondaryButton: { value: '放弃修改', action: (): void => {
+        if (session === this.viewModel.bookmarks.session) this.closeBookmarks();
+      } } });
+  }
 
   @Builder
   emptyDocument() { Blank() }
@@ -79,6 +107,10 @@ export struct ReaderPage {
           Text(this.viewModel.pageLabel)
             .fontSize(13).fontColor(ReaderTheme.SECONDARY)
         }
+        this.action('书签', () => this.viewModel.ready, (): void => {
+          this.bookmarkOpeningWidth = this.viewportWidth; this.bookmarksVisible = true;
+          this.viewModel.openBookmarks(); this.bookmarksController.open();
+        })
         this.action('阅读设置', () => this.viewModel.ready, (): void => { this.settingsController.open(); })
       }
       .width('100%').height(60).padding({ left: 16, right: 16 })
@@ -102,7 +134,8 @@ export struct ReaderPage {
       .width('100%').layoutWeight(1).clip(true).enabled(!this.closing)
       .backgroundColor(ReaderTheme.SUBTLE)
       .onAreaChange((_oldArea: Area, area: Area) => {
-        this.viewModel.updateViewport(Number(area.width), Number(area.height));
+        this.viewportWidth = Number(area.width); this.viewportHeight = Number(area.height);
+        if (!this.bookmarksVisible) this.viewModel.updateViewport(this.viewportWidth, this.viewportHeight);
       })
       Column({ space: 8 }) {
         if (this.viewModel.ready && (this.viewModel.message || this.viewModel.settingsMessage)) {

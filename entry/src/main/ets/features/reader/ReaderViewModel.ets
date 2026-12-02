@@ -8,9 +8,12 @@ import { PdfReader, PdfViewMode } from '../../domain/service/PdfReader';
 import { ReaderSettingsRepository } from '../../domain/repository/ReaderSettingsRepository';
 import { PdfBookLayout } from '../../domain/model/PdfBookLayout';
 import { AppError } from '../../core/error/AppError';
+import { PageBookmark } from '../../domain/model/PageBookmark';
+import { ReaderBookmarksViewModel } from './ReaderBookmarksViewModel';
 
 @Observed
 export class ReaderViewModel {
+  readonly bookmarks: ReaderBookmarksViewModel;
   book: Book = new Book('placeholder', '阅读器', '', BookFormat.PDF, '');
   progress: number = 0;
   busy: boolean = false;
@@ -45,6 +48,7 @@ export class ReaderViewModel {
 
   constructor(repository: BookshelfRepository, files?: BookFileStore, settings?: ReaderSettingsRepository) {
     this.repository = repository;
+    this.bookmarks = new ReaderBookmarksViewModel(repository);
     this.files = files;
     this.settings = settings;
   }
@@ -162,6 +166,14 @@ export class ReaderViewModel {
     // 以组件报告的实际页码保存位置，不能把命令当作翻页已经完成。
   }
 
+  openBookmarks(): void {
+    if (this.ready && !this.pageTurning) this.bookmarks.open(this.book.id, this.pageIndex, this.pageCount);
+  }
+  async goToBookmark(item: PageBookmark): Promise<boolean> {
+    if (!this.ready || !this.bookmarks.canJump(item) || item.bookId !== this.book.id) return false;
+    return this.goToPage(item.pageIndex + 1);
+  }
+
   changeZoom(factor: number): void {
     if (!this.ready || !Number.isFinite(factor) || factor <= 0) return;
     try { this.driver!.setZoom(Math.max(0.5, Math.min(5, this.zoom * factor))); }
@@ -276,6 +288,7 @@ export class ReaderViewModel {
   detach(driver: PdfReader): void { if (this.driver === driver) this.dispose(); }
   dispose(): void {
     this.saveProgress();
+    this.bookmarks.close();
     this.version++; this.driver?.close(); this.driver = undefined;
     this.prepared = false; this.ready = false; this.busy = false; this.pageTurning = false;
     this.expectedPage = undefined;
