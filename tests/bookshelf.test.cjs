@@ -19,6 +19,7 @@ const { Book, BookFormat } = load('domain/model/Book.js');
 const { RemoteBookSource } = load('domain/model/RemoteBookSource.js');
 const { LocalBookFile } = load('domain/model/LocalBookFile.js');
 const { ReadingRecord } = load('domain/model/ReadingRecord.js');
+const { ReaderViewModel } = load('features/reader/ReaderViewModel.js');
 const { AppContainer } = load('app/AppContainer.js');
 const { MemorySessionVault } = load('core/security/SessionVault.js');
 const origin = 'https://example.invalid';
@@ -91,6 +92,25 @@ function fixture(t) {
   return { state, createDatabase, close, filename,
     createRepository: (clock = () => 1000) => new PersistentBookshelfRepository(createDatabase(), clock) };
 }
+
+test('actual PDF page events persist through SQLite reopen and immediately update shelf progress', async t => {
+  const f = fixture(t), shelf = f.createRepository();
+  const selected = book().withLocalFile(new LocalBookFile('/sandbox/books/read.pdf',100,'PDF'));
+  await shelf.addBook(selected);
+  const files = { verify: async () => true };
+  let pageListener;
+  const driver = { open:async(_file,initial,onPage)=>{ pageListener=onPage; return {pageCount:20,pageIndex:initial,zoom:1}; },
+    goToPage:page=>pageListener(page), setZoom(){},fitWidth(){},close(){} };
+  const reader = new ReaderViewModel(shelf,files);
+  await reader.open(selected); await reader.attach(driver); reader.goToPage(8); await reader.flush(); reader.dispose();
+  assert.equal((await shelf.listHistory())[0].progress,0.4);
+  f.close(); const restored=f.createRepository(), next=new ReaderViewModel(restored,files);
+  const stored=(await restored.listBooks())[0]; assert.equal(await next.open(stored),true);
+  let requested;
+  await next.attach({ ...driver,open:async(_file,initial)=>{ requested=initial; return {pageCount:20,pageIndex:initial,zoom:1}; } });
+  await next.flush(); assert.equal(requested,7); assert.equal(next.pageIndex,7);
+  assert.equal((await restored.getReadingRecord(stored.id)).locator,'pdf:v1:7:20');
+});
 
 test('deleting a persisted collection atomically removes history, survives reopen and allows collecting again', async t => {
   const f = fixture(t), shelf = f.createRepository();

@@ -5,6 +5,11 @@ import { window } from '@kit.ArkUI';
 import { initializeNativeStorage } from '../app/platform/NativeAppContainer';
 
 export default class EntryAbility extends UIAbility {
+  onForeground(): void {
+    AppStorage.setOrCreate('appInForeground', true);
+  }
+  onBackground(): void { AppStorage.setOrCreate('appInForeground', false); }
+
   onWindowStageCreate(windowStage: window.WindowStage): void {
     initializeNativeStorage(this.context);
     windowStage.loadContent('pages/Index').then(() => {

@@ -12,12 +12,16 @@ import { BookDetailsPage } from '../features/details/BookDetailsPage';
 import { BookDetailsViewModel } from '../features/details/BookDetailsViewModel';
 import { ReaderIcon } from '../shared/components/ReaderIcon';
 import { ReaderTheme } from '../shared/theme/ReaderTheme';
+import { HarmonyPdfView } from '../platform/reader/HarmonyPdfView';
+import { PdfReader } from '../domain/service/PdfReader';
 
 @Entry
 @Component
 struct Index {
   @State private activeTab: number = 0;
   @State private readerVisible: boolean = false;
+  @State private readerClosing: boolean = false;
+  @StorageLink('appInForeground') @Watch('foregroundChanged') private appInForeground: boolean = true;
   @State private shelfDragging: boolean = false;
   @State private detailsVisible: boolean = false;
   @State private detailsOpening: boolean = false;
@@ -29,7 +33,7 @@ struct Index {
     appContainer.catalog, appContainer.bookshelf, appContainer.account);
   @State private bookshelfViewModel: BookshelfViewModel = new BookshelfViewModel(
     appContainer.bookshelf, appContainer.importer, appContainer.downloader, appContainer.files);
-  @State private readerViewModel: ReaderViewModel = new ReaderViewModel(appContainer.bookshelf, appContainer.files);
+  @State private readerViewModel: ReaderViewModel = new ReaderViewModel(appContainer.bookshelf, appContainer.files, appContainer.readerSettings);
   @State private detailsViewModel: BookDetailsViewModel = new BookDetailsViewModel(
     appContainer.catalog, appContainer.bookshelf);
   private loginController: CustomDialogController = new CustomDialogController({
@@ -47,6 +51,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.readerOpenVersion++;
+    this.readerViewModel.dispose();
     this.detailsOpenVersion++;
     this.detailsViewModel.close();
     this.loginController.close();
@@ -66,9 +71,33 @@ struct Index {
     }
   }
 
-  private closeReader(): void {
+  private foregroundChanged(): void {
+    if (!this.appInForeground && this.readerVisible) this.readerViewModel.saveProgress();
+  }
+
+  private async closeReader(): Promise<void> {
+    if (this.readerClosing) return;
+    const version = ++this.readerOpenVersion;
+    this.readerClosing = true;
+    const saved = await this.readerViewModel.flush();
+    if (version !== this.readerOpenVersion) return;
+    if (!saved) {
+      this.getUIContext().showAlertDialog({
+        title: '阅读进度尚未保存', message: '可以继续阅读并重试保存，或保留原有进度返回书架。',
+        primaryButton: { value: '继续阅读', action: () => { this.readerClosing = false; } },
+        secondaryButton: { value: '返回书架', action: () => this.finishCloseReader() },
+        cancel: () => { this.readerClosing = false; }
+      });
+      return;
+    }
+    this.finishCloseReader();
+  }
+
+  private finishCloseReader(): void {
     this.readerOpenVersion++;
+    this.readerViewModel.dispose();
     this.readerVisible = false;
+    this.readerClosing = false;
     this.activeTab = 1;
     this.bookshelfViewModel.load();
   }
@@ -178,6 +207,18 @@ struct Index {
   }
 
   @Builder
+  pdfViewport() {
+    ForEach([this.readerViewModel.surfaceVersion], (surface: number) => {
+      HarmonyPdfView({ viewMode: this.readerViewModel.viewMode, columns: this.readerViewModel.bookColumns,
+        onAnimating: (active: boolean) => { if (surface === this.readerViewModel.surfaceVersion) this.readerViewModel.pageTurning = active; },
+        onTurn: (direction: number) => this.readerViewModel.turnPage(direction), onReady: (reader: PdfReader) => {
+        if (surface === this.readerViewModel.surfaceVersion) this.readerViewModel.attach(reader);
+        else reader.close();
+      }, onRelease: (reader: PdfReader) => this.readerViewModel.detach(reader) })
+    }, (surface: number) => surface.toString())
+  }
+
+  @Builder
   tabItem(index: number, title: string, icon: string) {
     Button({ type: ButtonType.Normal }) {
       Column({ space: 3 }) {
@@ -225,7 +266,8 @@ struct Index {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
         if (this.readerVisible) {
-          ReaderPage({ viewModel: this.readerViewModel, onBack: () => this.closeReader() })
+          ReaderPage({ viewModel: this.readerViewModel, pageWidth: this.pageWidth, closing: this.readerClosing,
+            document: () => { this.pdfViewport(); }, onBack: () => { this.closeReader(); } })
         } else {
           if (this.activeTab === 0) {
             AccountHeader({ viewModel: this.homeViewModel, pageWidth: this.pageWidth,

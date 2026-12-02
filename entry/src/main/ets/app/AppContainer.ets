@@ -18,6 +18,8 @@ import { CoverImageRepository, ImageSourceEncoder } from '../domain/service/Cove
 import { HttpCoverImageRepository } from '../data/remote/HttpCoverImageRepository';
 import { BookFileStore } from '../domain/service/BookFileStore';
 import { EapiBookDownloader } from '../data/remote/EapiBookDownloader';
+import { ReaderSettingsRepository } from '../domain/repository/ReaderSettingsRepository';
+import { MemoryReaderSettings } from '../data/local/MemoryReaderSettings';
 
 // 应用级装配入口：后续只在这里替换真实网络、文件与持久化实现。
 export class AppContainer {
@@ -30,10 +32,12 @@ export class AppContainer {
   readonly downloader: BookDownloader;
   readonly covers: CoverImageRepository | undefined;
   readonly files: BookFileStore | undefined;
+  readonly readerSettings: ReaderSettingsRepository;
 
   constructor(transport: HttpTransport = new UnconfiguredHttpTransport(), baseUrl: string = AppConfig.API_BASE_URL,
     vault: SessionVault = new MemorySessionVault(), imageEncoder?: ImageSourceEncoder,
-    bookshelf: BookshelfRepository = new MemoryBookshelfRepository(), files?: BookFileStore) {
+    bookshelf: BookshelfRepository = new MemoryBookshelfRepository(), files?: BookFileStore,
+    readerSettings: ReaderSettingsRepository = new MemoryReaderSettings()) {
     const config = new HttpConfig();
     config.baseUrl = baseUrl;
     config.headers = { 'accept': 'application/json', 'source': 'android' };
@@ -44,6 +48,7 @@ export class AppContainer {
     this.account = new EapiAccountRepository(this.api);
     this.importer = new UnavailableFileImporter();
     this.files = files;
+    this.readerSettings = readerSettings;
     const fileConfig = new HttpConfig();
     fileConfig.headers = { 'accept': 'application/pdf,application/epub+zip,application/octet-stream', 'accept-encoding': 'identity' };
     this.downloader = files ? new EapiBookDownloader(this.api, new HttpClient(transport, fileConfig), files) : new UnavailableBookDownloader();
