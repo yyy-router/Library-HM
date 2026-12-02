@@ -24,6 +24,43 @@ const book = (id = 'pdf') => new Book(id, '测试 PDF', '', BookFormat.PDF, '', 
 const files = { verify: async () => true };
 const turn = () => new Promise(resolve => setImmediate(resolve));
 
+function themeAbility(initialMode) {
+  const values=new Map(), colorModes={COLOR_MODE_DARK:0,COLOR_MODE_LIGHT:1,COLOR_MODE_NOT_SET:-1};
+  const config={colorMode:initialMode};
+  const relative='entryability/EntryAbility.ets';
+  const js=ts.transpileModule(fs.readFileSync(path.join('entry/src/main/ets',relative),'utf8'),{
+    compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
+  const module={exports:{}};
+  vm.runInNewContext(js,{module,exports:module.exports,AppStorage:{setOrCreate:(key,value)=>values.set(key,value)},
+    require:name=>{
+      if(name==='@kit.AbilityKit')return {ConfigurationConstant:{ColorMode:colorModes},UIAbility:class {context={config};}};
+      if(name==='@kit.PerformanceAnalysisKit')return {hilog:{error:()=>{throw new Error('unexpected page load error');}}};
+      return {initializeNativeStorage:()=>{}};
+    }});
+  return {ability:new module.exports.default(),config,values,colorModes};
+}
+
+test('system color mode initializes before the reader mounts and updates in both directions without losing foreground events',()=>{
+  for(const initial of [0,1]) {
+    const f=themeAbility(initial);f.ability.onCreate();assert.equal(f.values.get('appDarkMode'),initial===0);
+    f.ability.onConfigurationUpdate({colorMode:1});assert.equal(f.values.get('appDarkMode'),false);
+    f.ability.onConfigurationUpdate({colorMode:0});assert.equal(f.values.get('appDarkMode'),true);
+    f.ability.onBackground();assert.equal(f.values.get('appInForeground'),false);
+    // A system change while suspended is also refreshed when the app returns.
+    f.config.colorMode=1;f.ability.onForeground();
+    assert.equal(f.values.get('appDarkMode'),false);assert.equal(f.values.get('appInForeground'),true);
+  }
+});
+
+test('unrelated or unspecified configuration updates retain the last valid reading theme',()=>{
+  const f=themeAbility(0);f.ability.onCreate();
+  for(const config of [{},{fontSizeScale:1.2},{colorMode:-1}]) {
+    f.ability.onConfigurationUpdate(config);assert.equal(f.values.get('appDarkMode'),true);
+  }
+  f.ability.onConfigurationUpdate({colorMode:1});
+  f.ability.onConfigurationUpdate({});assert.equal(f.values.get('appDarkMode'),false);
+});
+
 test('reader document builder keeps the Index receiver when invoked by a child and reads current surface state', () => {
   // Exercise the actual binding expression; this checks JavaScript receiver semantics, not ArkUI rendering.
   const source=fs.readFileSync('entry/src/main/ets/pages/Index.ets','utf8');

@@ -1,14 +1,24 @@
-import { ConfigurationConstant, UIAbility } from '@kit.AbilityKit';
+import { Configuration, ConfigurationConstant, UIAbility } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { initializeNativeStorage } from '../app/platform/NativeAppContainer';
 
 export default class EntryAbility extends UIAbility {
+  onCreate(): void { this.updateColorMode(this.context.config); }
+  onConfigurationUpdate(config: Configuration): void { this.updateColorMode(config); }
   onForeground(): void {
+    this.updateColorMode(this.context.config);
     AppStorage.setOrCreate('appInForeground', true);
   }
   onBackground(): void { AppStorage.setOrCreate('appInForeground', false); }
+
+  private updateColorMode(config: Configuration): void {
+    if (config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK ||
+      config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT) {
+      AppStorage.setOrCreate('appDarkMode', config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
+    }
+  }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
     initializeNativeStorage(this.context);

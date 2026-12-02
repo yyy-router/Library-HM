@@ -6,6 +6,7 @@ import { PdfEdgeGesture } from '../../domain/model/PdfEdgeGesture';
 
 @Component
 export struct HarmonyPdfView {
+  @StorageProp('appDarkMode') private darkMode: boolean = false;
   onReady: (reader: PdfReader) => void = () => {};
   onRelease: (reader: PdfReader) => void = () => {};
   onTurn: (direction: number) => void = () => {};
@@ -112,6 +113,10 @@ export struct HarmonyPdfView {
         PdfView({ controller: this.reader.controller, pageLayout: pdfService.PageLayout.LAYOUT_SINGLE,
           isContinuous: true, showScroll: true, pageFit: pdfService.PageFit.FIT_WIDTH })
           .width('100%').height('100%')
+          // API 12 以显示滤镜适配正文，不重载文档；外围主题资源不参与反色。
+          .renderGroup(this.darkMode)
+          .invert(this.darkMode ? 0.9 : 0)
+          .hueRotate(this.darkMode ? 180 : 0)
           .onAppear(() => {
             if (this.attached) return;
             this.attached = true;
