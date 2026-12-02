@@ -15,7 +15,8 @@ export class PdfDocumentState {
 export interface PdfReader {
   open(file: LocalBookFile, initialPage: number, onPage: (page: number) => void,
     onZoom: (zoom: number) => void, mode?: PdfViewMode, columns?: number): Promise<PdfDocumentState>;
-  goToPage(page: number): Promise<void>;
+  // true 表示跳页已提交给 SDK；布局变化或关闭取消时返回 false。
+  goToPage(page: number): Promise<boolean>;
   setZoom(zoom: number): void;
   fitWidth(): void;
   setViewMode(mode: PdfViewMode, columns?: number, pageIndex?: number): number;

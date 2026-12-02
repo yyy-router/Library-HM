@@ -15,7 +15,6 @@ export struct ReaderPage {
   private bookmarksVisible: boolean = false;
   private viewportWidth: number = 0;
   private viewportHeight: number = 0;
-  private bookmarkOpeningWidth: number = 0;
   private bookmarksController: CustomDialogController = new CustomDialogController({
     builder: ReaderBookmarksDialog({ viewModel: this.viewModel.bookmarks, reader: this.viewModel,
       onClose: (): void => { this.requestCloseBookmarks(); } }),
@@ -31,9 +30,7 @@ export struct ReaderPage {
 
   private closeBookmarks(): void {
     this.bookmarksController.close(); this.viewModel.bookmarks.close(); this.bookmarksVisible = false;
-    if (Math.abs(this.viewportWidth - this.bookmarkOpeningWidth) >= 1) {
-      this.viewModel.updateViewport(this.viewportWidth, this.viewportHeight);
-    }
+    this.viewModel.updateViewport(this.viewportWidth, this.viewportHeight);
   }
   private requestCloseBookmarks(): void {
     if (this.viewModel.bookmarks.saving) return;
@@ -108,7 +105,7 @@ export struct ReaderPage {
             .fontSize(13).fontColor(ReaderTheme.SECONDARY)
         }
         this.action('书签', () => this.viewModel.ready, (): void => {
-          this.bookmarkOpeningWidth = this.viewportWidth; this.bookmarksVisible = true;
+          this.bookmarksVisible = true;
           this.viewModel.openBookmarks(); this.bookmarksController.open();
         })
         this.action('阅读设置', () => this.viewModel.ready, (): void => { this.settingsController.open(); })

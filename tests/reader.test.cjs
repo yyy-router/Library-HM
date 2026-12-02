@@ -126,7 +126,7 @@ function viewer(pages = 10, options = {}) {
       if (options.open) return options.open(onPage, onZoom);
       return new PdfDocumentState(pages, Math.min(initial, pages - 1), 1);
     },
-    goToPage: page => { state.jumps.push(page); if (!options.delayed) state.onPage(page); },
+    goToPage: page => { state.jumps.push(page); if (!options.delayed) state.onPage(page); return Promise.resolve(true); },
     setZoom: zoom => { state.scales.push(zoom); state.onZoom(zoom); },
     fitWidth: () => { state.fits++; state.onZoom(1); },
     setViewMode:(mode,columns)=>{ state.modes.push({mode,columns}); return 1; },
@@ -465,7 +465,7 @@ function nativePdf(options={}) {
     getPageFit() { return state.fits.at(-1)??2; }
     enablePageDrag(vertical,horizontal) { state.drags.push([vertical,horizontal]); }
     goToPage(page) { if(state.failNavigation)throw new Error('/private/native-busy');state.pages.push(page); state.page=page; state.onPage(page); }
-    setViewOffset(x,y,refresh) { state.offset={x,y,refresh};state.offsets.push(state.offset); }
+    setViewOffset(x,y,refresh) { if(state.failOffset)throw new Error('/private/offset-busy');state.offset={x,y,refresh};state.offsets.push(state.offset); }
     setPageZoom(zoom) { state.zooms.push(zoom); state.zoom=zoom; state.onZoom(zoom); }
     releaseDocument() { state.releases++; }
   }
@@ -625,7 +625,10 @@ test('single-finger touch observation turns pages only after the edge and never 
 
 test('high frequency pan observation reads cached PDF geometry without synchronous SDK polling or changing zoom',async()=>{
   const f=nativePdf(),zooms=[];await f.driver.open(book().localFile,0,()=>{},z=>zooms.push(z),PdfViewMode.Book,2);
-  f.driver.setZoom(3);const reads=f.state.zoomReads,drags=f.state.drags.length;
+  f.driver.setZoom(3);
+  // Geometry changes calibrate its scale once; position-only callbacks and all pan frames stay cached.
+  f.state.onScroll({offsetX:0.2,offsetY:0.3,pdfWidth:5000,viewWidth:2700});
+  const reads=f.state.zoomReads,drags=f.state.drags.length;
   f.state.failZoom=true;
   for(let i=0;i<400;i++){
     f.state.onScroll({offsetX:0.2+i/1000,offsetY:0.3,pdfWidth:5000,viewWidth:2700});
@@ -691,8 +694,8 @@ test('native page transitions defer navigation until the outgoing page is hidden
   const f=nativePdf(),commits=[],presented=[];await f.driver.open(book().localFile,0,()=>{},()=>{},PdfViewMode.Book,2);
   f.driver.bindPageTransition((direction,commit)=>commits.push({direction,commit}),()=>presented.push(true));
   const pending=f.driver.goToPage(2);assert.equal(f.state.page,0);assert.equal(commits[0].direction,1);
-  commits[0].commit();await pending;assert.equal(f.state.page,2);assert.equal(presented.length,1);
-  const canceled=f.driver.goToPage(4);f.driver.close();await canceled;commits[1].commit();assert.equal(f.state.page,2);
+  commits[0].commit();assert.equal(await pending,true);assert.equal(f.state.page,2);assert.equal(presented.length,1);
+  const canceled=f.driver.goToPage(4);f.driver.close();assert.equal(await canceled,false);commits[1].commit();assert.equal(f.state.page,2);
 });
 
 test('deferred native navigation failures reject safely and never update reading position',async()=>{
@@ -701,4 +704,155 @@ test('deferred native navigation failures reject safely and never update reading
   const pending=f.driver.goToPage(1);f.state.failNavigation=true;
   const rejected=assert.rejects(pending,error=>{assert.doesNotMatch(error.message,/private/);return error.code==='PDF_NAVIGATION';});
   commit();await rejected;assert.equal(f.state.page,0);
+});
+
+// Execute the actual component event methods with UI dependencies substituted; this is not ArkUI mounting.
+function componentMethods(relative,names) {
+  const source=fs.readFileSync(path.join('entry/src/main/ets',relative),'utf8').replace('struct ','class ');
+  const parsed=ts.createSourceFile('component-methods.ts',source,ts.ScriptTarget.Latest,true);
+  const owner=parsed.statements.find(node=>ts.isClassDeclaration(node));
+  const methods=names.map(name=>{
+    const method=owner.members.find(node=>node.name?.getText(parsed)===name);assert.ok(method,`${name} missing`);return method.getText(parsed);
+  });
+  const script=ts.transpileModule(`class Subject {${methods.join('\n')}}\nSubject`,{
+    compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+  return vm.runInNewContext(script);
+}
+
+test('closing drains pages accepted during pending saves and seals callbacks before returning success',async()=>{
+  const f=await fixture(),first=deferred(),last=deferred(),save=f.shelf.saveReadingRecord.bind(f.shelf);
+  f.shelf.saveReadingRecord=async record=>{await(record.locator==='pdf:v1:2:10'?first.promise:last.promise);await save(record);};
+  f.driver.page(2);await turn();
+  let completed=false;const closing=f.reader.prepareToClose().then(result=>{completed=true;return result;});
+  f.driver.page(3);first.resolve();await turn();assert.equal(completed,false);
+  assert.equal((await f.shelf.getReadingRecord(f.selected.id)).locator,'pdf:v1:2:10');
+  last.resolve();assert.equal(await closing,true);
+  assert.equal((await f.shelf.getReadingRecord(f.selected.id)).locator,'pdf:v1:3:10');
+  f.driver.page(8);assert.equal(f.reader.pageIndex,3);assert.equal(await f.reader.goToPage(9),false);
+  f.reader.dispose();await f.reader.flush();
+  assert.equal((await f.shelf.getReadingRecord(f.selected.id)).locator,'pdf:v1:3:10');
+});
+
+for(const choice of ['continue','return'])test(`last accepted page save failure reaches the close choice and supports ${choice}`,async()=>{
+  const f=await fixture(),first=deferred(),last=deferred(),save=f.shelf.saveReadingRecord.bind(f.shelf);
+  f.shelf.saveReadingRecord=async record=>{await(record.locator==='pdf:v1:2:10'?first.promise:last.promise);await save(record);};
+  const Subject=componentMethods('pages/Index.ets',['closeReader','finishCloseReader']);
+  const subject=new Subject();subject.readerViewModel=f.reader;subject.readerOpenVersion=0;
+  subject.readerClosing=false;subject.readerVisible=true;subject.bookshelfViewModel={load(){}};
+  let alert;subject.getUIContext=()=>({showAlertDialog:value=>{alert=value;}});
+  f.driver.page(2);await turn();const closing=subject.closeReader();f.driver.page(3);
+  first.resolve();await turn();assert.equal(alert,undefined);assert.equal(subject.readerVisible,true);
+  last.reject(new Error('synthetic final write failure'));await closing;
+  assert.ok(alert);assert.equal(subject.readerVisible,true);assert.equal(f.reader.saveFailed,true);
+  assert.equal((await f.shelf.getReadingRecord(f.selected.id)).locator,'pdf:v1:2:10');
+  if(choice==='continue') {
+    alert.primaryButton.action();assert.equal(subject.readerClosing,false);
+    f.shelf.saveReadingRecord=save;f.driver.page(4);assert.equal(await f.reader.flush(),true);
+    assert.equal(f.reader.pageIndex,4);await subject.closeReader();assert.equal(subject.readerVisible,false);
+  } else {
+    alert.secondaryButton.action();assert.equal(subject.readerVisible,false);
+    await f.reader.flush();assert.equal((await f.shelf.getReadingRecord(f.selected.id)).locator,'pdf:v1:2:10');
+  }
+});
+
+test('an old close cannot seal callbacks or report success after another book opens',async()=>{
+  const f=await fixture(),gate=deferred(),save=f.shelf.saveReadingRecord.bind(f.shelf),next=book('new-reader');await f.shelf.addBook(next);
+  f.shelf.saveReadingRecord=async record=>{await gate.promise;await save(record);};
+  f.driver.page(3);await turn();const closing=f.reader.prepareToClose(),opening=f.reader.open(next);
+  gate.resolve();assert.equal(await closing,false);assert.equal(await opening,true);
+  const driver=viewer();await f.reader.attach(driver);driver.page(5);await f.reader.flush();assert.equal(f.reader.pageIndex,5);
+  f.reader.dispose();
+});
+
+for(const unrelated of [false,true])test(`return to a saved page clears obsolete save failure and preserves other messages: ${unrelated}`,async()=>{
+  const f=await fixture(),save=f.shelf.saveReadingRecord.bind(f.shelf);
+  f.shelf.saveReadingRecord=async()=>{throw new Error('disk');};f.driver.page(7);await turn();assert.equal(await f.reader.flush(),false);
+  f.shelf.saveReadingRecord=save;
+  if(unrelated)await f.reader.goToPage(999);
+  const message=f.reader.message;f.driver.page(0);
+  assert.equal(await f.reader.flush(),true);assert.equal(f.reader.saveFailed,false);
+  assert.equal(f.reader.message,unrelated?message:'');
+  assert.equal((await f.shelf.getReadingRecord(f.selected.id)).locator,'pdf:v1:0:10');
+});
+
+test('edge reversal does not count as an outward pull, while extra outward motion turns in both directions',()=>{
+  for(const direction of [-1,1]) {
+    const g=new PdfEdgeGesture();g.start(false,false);g.update(-direction*200,0,true);g.update(-direction*140,0,true);
+    assert.equal(g.finish(true),0);
+    g.start(false,false);g.update(-direction*200,0,true);g.update(-direction*260,0,true);assert.equal(g.finish(true),direction);
+  }
+});
+
+test('zoomed manual panning cannot turn a page when an overshoot is pulled back inward',async()=>{
+  const f=nativePdf();await f.driver.open(book().localFile,0,()=>{},()=>{},PdfViewMode.Book,1);f.driver.setZoom(3);
+  f.state.onScroll({offsetX:0.5,offsetY:0,pdfWidth:1000,pdfHeight:2000,viewWidth:800,viewHeight:1000});
+  const g=new PdfEdgeGesture();f.driver.beginPan();g.touchStart(0,0,0,1,f.driver.canTurnAtEdge(-1),f.driver.canTurnAtEdge(1));
+  for(const x of [-200,-140]){f.driver.movePan(x,0);g.touchMove(0,x,0,1,f.driver.canTurnAtEdge(-1),f.driver.canTurnAtEdge(1));}
+  assert.equal(g.touchFinish(0,-140,0,f.driver.canTurnAtEdge(-1),f.driver.canTurnAtEdge(1)),0);f.driver.close();
+});
+
+test('zooming out rebases both pan axes without a scroll callback and retains vertical pan when width fits',async()=>{
+  const f=nativePdf();await f.driver.open(book().localFile,0,()=>{},()=>{},PdfViewMode.Book,1);f.driver.setZoom(3);
+  f.state.onScroll({offsetX:0.5,offsetY:0.5,pdfWidth:3165,pdfHeight:6000,viewWidth:1736,viewHeight:1800});
+  f.driver.setZoom(1.25);const reads=f.state.zoomReads;
+  f.driver.beginPan();assert.equal(f.driver.canTurnAtEdge(-1),true);assert.equal(f.driver.canTurnAtEdge(1),true);
+  f.driver.movePan(-100,-70);f.driver.finishPan();assert.equal(f.state.offset.x,0);assert.ok(Math.abs(f.state.offset.y-0.6)<1e-10);
+  assert.equal(f.state.zoomReads,reads);assert.equal(f.state.zoom,1.25);
+  f.driver.beginPan();f.driver.movePan(0,70);f.driver.finishPan();assert.ok(Math.abs(f.state.offset.y-0.5)<1e-10);f.driver.close();
+});
+
+test('zooming in without scroll updates scales pan geometry and SDK parameter reuse cannot mutate the cache',async()=>{
+  const f=nativePdf();await f.driver.open(book().localFile,0,()=>{},()=>{},PdfViewMode.Book,1);f.driver.setZoom(2);
+  const scroll={offsetX:0.5,offsetY:0.25,pdfWidth:3000,pdfHeight:4000,viewWidth:1000,viewHeight:1200};f.state.onScroll(scroll);
+  scroll.pdfWidth=9000;scroll.offsetX=0; // SDK owns this object; mutations without a callback are not new state.
+  f.driver.setZoom(3);const reads=f.state.zoomReads;f.driver.beginPan();f.driver.movePan(-350,-480);f.driver.finishPan();
+  assert.ok(Math.abs(f.state.offset.x-0.6)<1e-10);assert.ok(Math.abs(f.state.offset.y-0.35)<1e-10);assert.equal(f.state.zoomReads,reads);f.driver.close();
+});
+
+async function nativeReaderFixture() {
+  const selected=book(),shelf=new MemoryBookshelfRepository([selected]),settings=new MemoryReaderSettings();await settings.saveViewMode(PdfViewMode.Book);
+  const f=nativePdf(),reader=new ReaderViewModel(shelf,files,settings);await reader.open(selected);await reader.attach(f.driver);await reader.flush();
+  return {...f,reader,shelf,selected};
+}
+
+test('rotation cancels the pending jump distinctly and a later committed jump still succeeds',async()=>{
+  const f=await nativeReaderFixture(),commits=[];f.reader.updateViewport(800,1200);
+  f.driver.bindPageTransition((_direction,commit)=>commits.push(commit),()=>{});
+  const pending=f.reader.goToPage(8);f.reader.updateViewport(1200,800);assert.equal(await pending,false);
+  commits[0]();assert.equal(f.state.page,0);assert.equal(f.reader.pageIndex,0);
+  const next=f.reader.goToPage(4);commits[1]();assert.equal(await next,true);await f.reader.flush();assert.equal(f.reader.pageIndex,3);f.reader.dispose();
+});
+
+test('offset failure after a successful bookmark jump keeps navigation successful and closes the dialog',async()=>{
+  const f=await nativeReaderFixture();f.driver.setZoom(2);await f.reader.bookmarks.open(f.selected.id,0,10);
+  const item=await f.shelf.savePageBookmark(f.selected.id,7,'Target');
+  const Subject=componentMethods('features/reader/ReaderBookmarksDialog.ets',['jump']);
+  const subject=new Subject();subject.reader=f.reader;subject.viewModel=f.reader.bookmarks;let closed=false;subject.onClose=()=>{closed=true;};
+  f.state.failOffset=true;await subject.jump(item);await f.reader.flush();
+  assert.equal(closed,true);assert.equal(f.reader.pageIndex,7);assert.equal(subject.viewModel.message,'');
+  assert.equal((await f.shelf.getReadingRecord(f.selected.id)).locator,'pdf:v1:7:10');
+  f.state.failOffset=false;f.state.onScroll({offsetX:0.5,offsetY:0,pdfWidth:3000,pdfHeight:4000,viewWidth:1000,viewHeight:1200});
+  f.driver.beginPan();f.driver.movePan(-200,0);f.driver.finishPan();assert.equal(f.state.offset.x,0.6);f.reader.dispose();
+});
+
+test('invalid bookmark editing preserves a dirty draft before confirmation, while valid editing still confirms',async()=>{
+  const f=await fixture(),marks=f.reader.bookmarks;
+  const invalid=await f.shelf.savePageBookmark(f.selected.id,99,'Old note'),valid=await f.shelf.savePageBookmark(f.selected.id,2,'Existing');
+  await marks.open(f.selected.id,0,10);marks.draft='Unsaved';
+  const Subject=componentMethods('features/reader/ReaderBookmarksDialog.ets',['afterDiscard','edit']);
+  const subject=new Subject();subject.viewModel=marks;subject.jumping=false;let alert;
+  subject.getUIContext=()=>({showAlertDialog:value=>{alert=value;}});
+  subject.edit(invalid);assert.equal(alert,undefined);assert.equal(marks.draft,'Unsaved');assert.equal(marks.editorPageIndex,0);
+  assert.equal((await f.shelf.listPageBookmarks(f.selected.id))[1].note,'Old note');
+  subject.edit(valid);assert.ok(alert);alert.primaryButton.action();assert.equal(marks.draft,'Unsaved');
+  alert.secondaryButton.action();assert.equal(marks.editorPageIndex,2);assert.equal(marks.draft,'Existing');
+});
+
+for(const resize of [false,true])test(`bookmark close replays both viewport dimensions and preserves zoom for unchanged columns: ${resize}`,async()=>{
+  const f=await nativeReaderFixture();f.reader.updateViewport(resize?1200:800,1100);f.driver.setZoom(3);
+  const Subject=componentMethods('features/reader/ReaderPage.ets',['closeBookmarks']);
+  const subject=new Subject();subject.viewModel=f.reader;subject.bookmarksController={close(){}};
+  subject.viewportWidth=resize?1200:800;subject.viewportHeight=600;subject.closeBookmarks();
+  assert.equal(f.reader.bookColumns,resize?2:1);if(!resize)assert.equal(f.reader.zoom,3);
+  f.reader.dispose();
 });

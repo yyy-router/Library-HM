@@ -208,7 +208,7 @@ test('actual PDF page events persist through SQLite reopen and immediately updat
   const files = { verify: async () => true };
   let pageListener;
   const driver = { open:async(_file,initial,onPage)=>{ pageListener=onPage; return {pageCount:20,pageIndex:initial,zoom:1}; },
-    goToPage:page=>pageListener(page), setZoom(){},fitWidth(){},close(){} };
+    goToPage:page=>{pageListener(page);return Promise.resolve(true);}, setZoom(){},fitWidth(){},close(){} };
   const reader = new ReaderViewModel(shelf,files);
   await reader.open(selected); await reader.attach(driver); reader.goToPage(8); await reader.flush(); reader.dispose();
   assert.equal((await shelf.listHistory())[0].progress,0.4);

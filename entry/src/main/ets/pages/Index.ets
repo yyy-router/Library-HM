@@ -79,7 +79,7 @@ struct Index {
     if (this.readerClosing) return;
     const version = ++this.readerOpenVersion;
     this.readerClosing = true;
-    const saved = await this.readerViewModel.flush();
+    const saved = await this.readerViewModel.prepareToClose();
     if (version !== this.readerOpenVersion) return;
     if (!saved) {
       this.getUIContext().showAlertDialog({

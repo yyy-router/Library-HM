@@ -10,7 +10,7 @@ export class PdfEdgeGesture {
   private touchY: number = 0;
   private touchOffsetX: number = 0;
 
-  // 只观察单指触摸，不另建与 PDFKit 争抢平移的 Pan 识别器。
+  // 只观察单指位移，多指加入时取消翻页判断，缩放仍交给 PDFKit。
   touchStart(id: number, x: number, y: number, count: number, previous: boolean, next: boolean): void {
     this.cancelTouch();
     if (count !== 1 || !Number.isFinite(x) || !Number.isFinite(y)) return;
@@ -39,12 +39,12 @@ export class PdfEdgeGesture {
     if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) <= Math.abs(y) * 1.2 || !atEdge) {
       this.direction = 0; this.distance = 0; return;
     }
-    const direction = x < 0 ? 1 : -1;
+    const direction: number = x < 0 ? 1 : -1;
     if (this.direction !== direction) {
       this.direction = direction;
       this.edgeOffset = (direction === 1 ? this.startNext : this.startPrevious) ? 0 : x;
     }
-    this.distance = Math.abs(x - this.edgeOffset);
+    this.distance = Math.max(0, (x - this.edgeOffset) * -direction);
   }
   finish(atEdge: boolean): number {
     const result = atEdge && this.distance >= 48 ? this.direction : 0;

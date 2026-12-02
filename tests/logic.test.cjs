@@ -37,7 +37,7 @@ const pdfFile = () => new LocalBookFile('/sandbox/books/test.pdf', 2048, 'PDF');
 function pdfViewer() {
   let onPage;
   return { open: async (_file, initial, listener) => { onPage = listener; return { pageCount: 100, pageIndex: initial, zoom: 1 }; },
-    goToPage: page => onPage(page), setZoom() {}, fitWidth() {}, close() {} };
+    goToPage: page => { onPage(page); return Promise.resolve(true); }, setZoom() {}, fitWidth() {}, close() {} };
 }
 
 function detailDeferred() {

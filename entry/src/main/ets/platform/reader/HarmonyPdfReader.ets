@@ -23,6 +23,7 @@ export class HarmonyPdfReader implements PdfReader {
   private pendingNavigation: (() => void) | undefined;
   private scroll: pdfViewManager.ScrollParam | undefined;
   private lastViewport: pdfViewManager.ScrollParam | undefined;
+  private viewportZoom: number = 0;
   private naturalWidth: number = 0;
   private visibleWidth: number = 0;
   private fittedZoom: number = 0;
@@ -63,17 +64,7 @@ export class HarmonyPdfReader implements PdfReader {
         }
       });
       this.controller.registerScrollListener((scroll: pdfViewManager.ScrollParam) => {
-        if (!this.closed) {
-          this.scroll = scroll;
-          this.lastViewport = scroll;
-          // 高频滚动与触摸仅使用缩放回调维护的缓存，不同步回读 PDFKit。
-          const zoom = this.currentZoom;
-          if (Number.isFinite(zoom) && zoom > 0 && Number.isFinite(scroll.pdfWidth) && scroll.pdfWidth > 0 &&
-            Number.isFinite(scroll.viewWidth) && scroll.viewWidth > 0) {
-            this.naturalWidth = scroll.pdfWidth / zoom;
-            this.visibleWidth = scroll.viewWidth;
-          }
-        }
+        if (!this.closed) this.acceptViewport(scroll);
       });
       const result = await this.controller.loadDocument(path);
       if (this.closed) throw new AppError('PDF_CLOSED', '阅读器已关闭。');
@@ -106,28 +97,33 @@ export class HarmonyPdfReader implements PdfReader {
     }
   }
 
-  goToPage(page: number): Promise<void> {
-    if (!this.ready || this.closed || !Number.isInteger(page) || page < 0 || page >= this.pageCount) return Promise.resolve();
+  goToPage(page: number): Promise<boolean> {
+    if (!this.ready || this.closed || !Number.isInteger(page) || page < 0 || page >= this.pageCount) return Promise.resolve(false);
     this.cancelPan();
     this.pendingNavigation?.();
     const serial = ++this.turnSerial;
     const current = this.controller.getPageIndex();
-    return new Promise<void>((resolve, reject) => {
+    return new Promise<boolean>((resolve, reject) => {
       let finished = false;
-      const finish = (error?: AppError): void => {
+      const finish = (committed: boolean, error?: AppError): void => {
         if (finished) return;
         finished = true;
         if (serial === this.turnSerial) this.pendingNavigation = undefined;
-        if (error) reject(error); else resolve();
+        if (error) reject(error); else resolve(committed);
       };
-      this.pendingNavigation = (): void => finish();
+      this.pendingNavigation = (): void => finish(false);
       const commit = (): void => {
-        if (!this.ready || this.closed || serial !== this.turnSerial) { finish(); return; }
+        if (!this.ready || this.closed || serial !== this.turnSerial) { finish(false); return; }
         try {
           this.controller.goToPage(page);
+        } catch { finish(false, new AppError('PDF_NAVIGATION', '暂时无法跳转页面，请重试。')); return; }
+        try {
           if (this.mode === PdfViewMode.Book && !this.isPageFitted()) this.controller.setViewOffset(page > current ? 0 : 1, 0, true);
-          finish();
-        } catch { finish(new AppError('PDF_NAVIGATION', '暂时无法跳转页面，请重试。')); }
+        } catch {
+          // 跳页已提交；偏移失败只失效视口，等待下一次滚动更新，不能把已到达页面报为失败。
+          this.scroll = undefined; this.lastViewport = undefined;
+        }
+        finish(true);
       };
       if (this.mode === PdfViewMode.Book && this.turnAnimator && Math.floor(page / this.columns) !== Math.floor(current / this.columns)) {
         this.turnAnimator(page > current ? 1 : -1, commit);
@@ -203,7 +199,7 @@ export class HarmonyPdfReader implements PdfReader {
 
   private configure(): void {
     this.cancelPan();
-    this.scroll = undefined; this.lastViewport = undefined; this.naturalWidth = 0; this.visibleWidth = 0;
+    this.scroll = undefined; this.lastViewport = undefined; this.viewportZoom = 0; this.naturalWidth = 0; this.visibleWidth = 0;
     const book = this.mode === PdfViewMode.Book;
     this.controller.setPageLayout(book && this.columns === 2 ? pdfService.PageLayout.LAYOUT_DOUBLE : pdfService.PageLayout.LAYOUT_SINGLE);
     this.controller.setPageContinuous(!book);
@@ -225,12 +221,40 @@ export class HarmonyPdfReader implements PdfReader {
     }
   }
 
+  private acceptViewport(scroll: pdfViewManager.ScrollParam): void {
+    const previous = this.lastViewport;
+    const resized = !previous || previous.pdfWidth !== scroll.pdfWidth || previous.pdfHeight !== scroll.pdfHeight ||
+      previous.viewWidth !== scroll.viewWidth || previous.viewHeight !== scroll.viewHeight;
+    if (resized) {
+      let zoom = this.currentZoom;
+      // 尺寸变化时校准一次几何所属倍率，兼容视口先于倍率回调；普通平移不轮询 SDK。
+      if (this.ready && !this.configuring) {
+        try {
+          const actual = this.controller.getPageZoom();
+          if (Number.isFinite(actual) && actual > 0) zoom = actual;
+        } catch { /* SDK 忙时保留倍率缓存，后续尺寸回调可再次校准。 */ }
+      }
+      this.viewportZoom = zoom;
+      if (Number.isFinite(zoom) && zoom > 0 && Number.isFinite(scroll.pdfWidth) && scroll.pdfWidth > 0 &&
+        Number.isFinite(scroll.viewWidth) && scroll.viewWidth > 0) {
+        this.naturalWidth = scroll.pdfWidth / zoom;
+        this.visibleWidth = scroll.viewWidth;
+      }
+    }
+    // 保留自有快照，避免 SDK 复用参数对象时覆盖上一组尺寸和倍率关联。
+    this.lastViewport = { offsetX: scroll.offsetX, offsetY: scroll.offsetY, pdfWidth: scroll.pdfWidth,
+      pdfHeight: scroll.pdfHeight, viewWidth: scroll.viewWidth, viewHeight: scroll.viewHeight };
+    this.scroll = this.lastViewport;
+  }
+
   beginPan(): void {
     this.cancelPan();
     const scroll = this.scroll ?? this.lastViewport;
     if (!this.ready || this.closed || this.mode !== PdfViewMode.Book || !scroll ||
       (this.fittedZoom > 0 && this.currentZoom <= this.fittedZoom * 1.005)) return;
-    const pan = new PdfPanPosition(scroll.offsetX, scroll.offsetY, scroll.pdfWidth, scroll.pdfHeight, scroll.viewWidth, scroll.viewHeight);
+    const scale = this.viewportZoom > 0 ? this.currentZoom / this.viewportZoom : 1;
+    const pan = new PdfPanPosition(scroll.offsetX, scroll.offsetY, scroll.pdfWidth * scale, scroll.pdfHeight * scale,
+      scroll.viewWidth, scroll.viewHeight);
     if (pan.isValid()) this.pan = pan;
   }
   movePan(dx: number, dy: number): void {

@@ -45,6 +45,7 @@ export class ReaderViewModel {
   private viewportHeight: number = 0;
   private expectedPage: number | undefined;
   private navigationVersion: number = 0;
+  private closing: boolean = false;
 
   constructor(repository: BookshelfRepository, files?: BookFileStore, settings?: ReaderSettingsRepository) {
     this.repository = repository;
@@ -56,6 +57,7 @@ export class ReaderViewModel {
   async open(book: Book): Promise<boolean> {
     this.dispose();
     const version = this.version;
+    this.closing = false;
     this.book = book;
     this.progress = 0; this.pageCount = 0; this.pageIndex = 0; this.zoom = 1;
     this.initialPage = 0; this.savedLocator = ''; this.message = ''; this.saveFailed = false;
@@ -131,7 +133,7 @@ export class ReaderViewModel {
   }
 
   private pageChanged(page: number): void {
-    if (!this.ready || !Number.isSafeInteger(page) || page < 0 || page >= this.pageCount) return;
+    if (this.closing || !this.ready || !Number.isSafeInteger(page) || page < 0 || page >= this.pageCount) return;
     if (this.viewMode === PdfViewMode.Book) {
       const focus = this.expectedPage ?? this.pageIndex;
       const sameSpread = PdfBookLayout.start(page, this.bookColumns) === PdfBookLayout.start(focus, this.bookColumns);
@@ -145,7 +147,7 @@ export class ReaderViewModel {
   }
 
   async goToPage(pageNumber: number): Promise<boolean> {
-    if (this.pageTurning) return false;
+    if (this.closing || this.pageTurning) return false;
     const navigation = ++this.navigationVersion;
     if (!this.ready || !Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > this.pageCount) {
       if (this.ready) this.message = `请输入 1 至 ${this.pageCount} 之间的页码。`;
@@ -154,9 +156,14 @@ export class ReaderViewModel {
     const version = this.version;
     try {
       if (this.viewMode === PdfViewMode.Book) this.expectedPage = pageNumber - 1;
-      await this.driver!.goToPage(pageNumber - 1);
-      if (version === this.version && navigation === this.navigationVersion && !this.saveFailed) this.message = '';
-      return version === this.version && navigation === this.navigationVersion;
+      const committed = await this.driver!.goToPage(pageNumber - 1);
+      if (version !== this.version || navigation !== this.navigationVersion || this.closing) return false;
+      if (!committed) {
+        if (this.expectedPage === pageNumber - 1) this.expectedPage = undefined;
+        return false;
+      }
+      if (!this.saveFailed) this.message = '';
+      return true;
     } catch {
       if (version === this.version && navigation === this.navigationVersion) {
         this.expectedPage = undefined; this.message = '暂时无法跳转页面，请重试。';
@@ -175,12 +182,12 @@ export class ReaderViewModel {
   }
 
   changeZoom(factor: number): void {
-    if (!this.ready || !Number.isFinite(factor) || factor <= 0) return;
+    if (this.closing || !this.ready || !Number.isFinite(factor) || factor <= 0) return;
     try { this.driver!.setZoom(Math.max(0.5, Math.min(5, this.zoom * factor))); }
     catch { this.message = '暂时无法调整缩放，请重试。'; }
   }
   fitWidth(): void {
-    if (!this.ready) return;
+    if (this.closing || !this.ready) return;
     if (this.viewMode === PdfViewMode.Book) this.expectedPage = this.pageIndex;
     try { this.driver!.fitWidth(); } catch { this.message = '暂时无法适应宽度，请重试。'; }
   }
@@ -193,7 +200,7 @@ export class ReaderViewModel {
   }
 
   async setViewMode(mode: PdfViewMode): Promise<boolean> {
-    if (!this.ready || this.settingsSaving || this.pageTurning || (mode !== PdfViewMode.Pdf && mode !== PdfViewMode.Book)) return false;
+    if (this.closing || !this.ready || this.settingsSaving || this.pageTurning || (mode !== PdfViewMode.Pdf && mode !== PdfViewMode.Book)) return false;
     if (mode === this.viewMode && !this.settingsMessage) return true;
     const version = this.version;
     try {
@@ -228,7 +235,7 @@ export class ReaderViewModel {
     return `${this.pageIndex + 1} / ${this.pageCount} 页`;
   }
   updateViewport(width: number, height: number): void {
-    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0 ||
+    if (this.closing || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0 ||
       (Math.abs(width - this.viewportWidth) < 1 && Math.abs(height - this.viewportHeight) < 1)) return;
     const columns = PdfBookLayout.columns(width, height), oldWidth = this.viewportWidth;
     this.viewportWidth = width; this.viewportHeight = height;
@@ -245,14 +252,17 @@ export class ReaderViewModel {
       }
     } else {
       this.bookColumns = columns;
-      if (oldWidth > 0) this.fitWidth();
+      if (oldWidth > 0 && Math.abs(width - oldWidth) >= 1) this.fitWidth();
     }
   }
 
   async saveProgress(): Promise<void> {
     const position = new PdfReadingPosition(this.pageIndex, this.pageCount);
-    if (!this.ready || !this.book.hasLocalFile() || !position.isValid() ||
-      (this.savedLocator === position.locator && !this.latestSaves.has(this.book.id))) return this.writes;
+    if (!this.ready || !this.book.hasLocalFile() || !position.isValid()) return this.writes;
+    if (this.savedLocator === position.locator && !this.latestSaves.has(this.book.id)) {
+      this.clearSaveFailure();
+      return this.writes;
+    }
     const version = this.version, revision = ++this.saveRevision;
     const record = new ReadingRecord(this.book, position.progress, position.locator, Date.now());
     this.latestSaves.set(record.book.id, revision);
@@ -264,8 +274,7 @@ export class ReaderViewModel {
         if (version === this.version) {
           this.savedLocator = record.locator;
           if (revision === this.saveRevision) {
-            if (this.saveFailed && this.message === '阅读进度保存失败，请重试。已有记录已保留。') this.message = '';
-            this.saveFailed = false;
+            this.clearSaveFailure();
           }
         }
       } catch {
@@ -278,7 +287,26 @@ export class ReaderViewModel {
     return this.writes;
   }
 
-  async flush(): Promise<boolean> { await this.saveProgress(); return !this.saveFailed; }
+  private clearSaveFailure(): void {
+    if (this.saveFailed && this.message === '阅读进度保存失败，请重试。已有记录已保留。') this.message = '';
+    this.saveFailed = false;
+  }
+
+  flush(): Promise<boolean> { return this.flushProgress(false); }
+  prepareToClose(): Promise<boolean> { return this.flushProgress(true); }
+  private async flushProgress(forClose: boolean): Promise<boolean> {
+    const version = this.version;
+    this.saveProgress();
+    let pending: Promise<void>;
+    do {
+      pending = this.writes;
+      await pending;
+      if (version !== this.version) return false;
+    } while (pending !== this.writes);
+    // 等待期间接受的页码也须完成保存；成功后在返回前封闭回调，避免关闭窗口中的新写入。
+    if (forClose && !this.saveFailed) this.closing = true;
+    return !this.saveFailed;
+  }
 
   retry(): void {
     if (this.busy || this.ready) return;

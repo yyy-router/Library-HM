@@ -42,11 +42,16 @@ export struct ReaderBookmarksDialog {
     } finally { this.jumping = false; }
   }
 
+  private edit(item: PageBookmark): void {
+    if (!this.viewModel.canJump(item) || item.pageIndex === this.viewModel.editorPageIndex) return;
+    this.afterDiscard((): void => { this.viewModel.selectPage(item.pageIndex); });
+  }
+
   @Builder
-  textAction(label: string, action: () => void, danger: boolean = false) {
+  textAction(label: string, action: () => void, danger: boolean = false, enabled: () => boolean = () => true) {
     Button(label, { type: ButtonType.Normal }).height(34).fontSize(13)
       .fontColor(danger ? ReaderTheme.DANGER : ReaderTheme.BLUE).backgroundColor(Color.Transparent)
-      .enabled(!this.viewModel.saving && !this.jumping).onClick(action)
+      .enabled(!this.viewModel.saving && !this.jumping && enabled()).onClick(action)
   }
 
   @Builder
@@ -63,10 +68,7 @@ export struct ReaderBookmarksDialog {
         .enabled(!this.viewModel.saving && !this.jumping && this.viewModel.canJump(item))
         .accessibilityText(`跳转到第 ${item.pageIndex + 1} 页书签`)
         .onClick(() => this.afterDiscard((): void => { this.jump(item); }))
-      this.textAction('编辑', (): void => {
-        if (item.pageIndex === this.viewModel.editorPageIndex) return;
-        this.afterDiscard((): void => { this.viewModel.selectPage(item.pageIndex); });
-      })
+      this.textAction('编辑', (): void => { this.edit(item); }, false, () => this.viewModel.canJump(item))
       this.textAction('删除', (): void => { this.remove(item); }, true)
     }.width('100%').border({ width: { bottom: 1 }, color: ReaderTheme.LINE })
   }
