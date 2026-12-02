@@ -114,7 +114,7 @@ export struct HarmonyPdfView {
           isContinuous: true, showScroll: true, pageFit: pdfService.PageFit.FIT_WIDTH })
           .width('100%').height('100%')
           // API 12 以显示滤镜适配正文，不重载文档；外围主题资源不参与反色。
-          .renderGroup(this.darkMode)
+          .renderGroup(true)
           .invert(this.darkMode ? 0.9 : 0)
           .hueRotate(this.darkMode ? 180 : 0)
           .onAppear(() => {
@@ -127,6 +127,9 @@ export struct HarmonyPdfView {
         }
       }
       .width('100%').height('100%').clip(true)
+      .backgroundColor(ReaderTheme.SURFACE)
+      // 先合成已完成正文反色的页面，再执行透明度与位移动画，避免中间帧露出 PDF 原色。
+      .renderGroup(true)
       .borderRadius(this.viewMode === PdfViewMode.Book ? 4 : 0)
       .border({ width: this.viewMode === PdfViewMode.Book ? 0.5 : 0, color: ReaderTheme.LINE })
       .shadow({ radius: this.viewMode === PdfViewMode.Book ? 16 : 0, color: ReaderTheme.SHADOW, offsetY: 4 })
