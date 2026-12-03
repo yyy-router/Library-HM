@@ -13,6 +13,7 @@ const { BookSnapshot } = load('data/local/BookSnapshot.js');
 const { MemoryBookshelfRepository } = load('data/local/MemoryBookshelfRepository.js');
 const { DemoBookshelfRepository } = load('data/demo/DemoRepositories.js');
 const { HomeViewModel, RecommendationState } = load('features/home/HomeViewModel.js');
+const { BookSearchPage } = load('domain/model/BookSearchPage.js');
 const { BookDetailsViewModel } = load('features/details/BookDetailsViewModel.js');
 const { BookDetails } = load('domain/model/BookDetails.js');
 const { Book, BookFormat } = load('domain/model/Book.js');
@@ -27,7 +28,7 @@ const book = (id = '1', hash = 'hash-a') => new Book(`remote:${id}:${hash}`, '�
   BookFormat.Unknown, '简介', '', false, '', 0.75, '#E8EEE7', undefined,
   new RemoteBookSource(origin, id, hash, 'https://covers.example.invalid/a.jpg', ''));
 const catalog = { getPopular: async () => [book()], getRecommended: async () => [book()],
-  search: async () => [book()], getDetails: async selected => new BookDetails(selected) };
+  search: async () => new BookSearchPage([book()], 1, false), getDetails: async selected => new BookDetails(selected) };
 const account = { getSession: async () => undefined, signOut: async () => {} };
 const sparseBook = (id = '1', hash = '') => new Book(`remote:${id}:${hash}`, 'Stored title', '', BookFormat.Unknown,
   '', '', false, '', 0.75, '#E8EEE7', undefined, new RemoteBookSource(origin, id, hash));
@@ -582,7 +583,7 @@ test('popular, personal recommendations and search automatically repair an alrea
     const selected = sparseBook(route); await shelf.addBook(selected);
     const complete = completeBook(route);
     const home = new HomeViewModel({ getPopular: async () => [complete], getRecommended: async () => [complete],
-      search: async () => [complete] }, shelf, account);
+      search: async () => new BookSearchPage([complete], 1, false) }, shelf, account);
     if (route === 'recommended') home.session = { userId: '42' };
     if (route === 'search') await home.search(); else await home.loadRecommendations();
     assert.equal(home.isCollected(complete), true); assert.equal(home.shelfMessage, '');

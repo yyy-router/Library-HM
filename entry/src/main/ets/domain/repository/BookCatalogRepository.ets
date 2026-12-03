@@ -1,8 +1,9 @@
 import { Book } from '../model/Book';
 import { BookDetails } from '../model/BookDetails';
+import { BookSearchPage } from '../model/BookSearchPage';
 
 export interface BookCatalogRepository {
-  search(keyword: string): Promise<Book[]>;
+  search(keyword: string, page?: number): Promise<BookSearchPage>;
   getDetails(book: Book): Promise<BookDetails>;
   // Only the upstream recommendation endpoint may supply this list.
   getRecommended(): Promise<Book[]>;
