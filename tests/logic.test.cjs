@@ -33,6 +33,12 @@ function createDemoApp() {
 
 // These are adapter contract fixtures. They do not claim that Node wrote a HarmonyOS file.
 const localFile = () => new LocalBookFile('file:///data/storage/el2/base/files/test.epub', 2048);
+const pdfFile = () => new LocalBookFile('/sandbox/books/test.pdf', 2048, 'PDF');
+function pdfViewer() {
+  let onPage;
+  return { open: async (_file, initial, listener) => { onPage = listener; return { pageCount: 100, pageIndex: initial, zoom: 1 }; },
+    goToPage: page => { onPage(page); return Promise.resolve(true); }, setZoom() {}, fitWidth() {}, close() {} };
+}
 
 function detailDeferred() {
   let resolve, reject;
@@ -679,7 +685,7 @@ test('a download stays unreadable until file registration completes and duplicat
   assert.equal(entry.download.progress, 0.6); assert.equal(entry.book.hasLocalFile(), false);
   assert.equal(await new ReaderViewModel(app.bookshelf).open(entry.book), false);
   await shelf.downloadBook(book); assert.equal(calls, 1);
-  finish(localFile()); await downloading;
+  finish(pdfFile()); await downloading;
   report(0.1); // A late callback must not revert the completed state.
   entry = shelf.entries.find(entry => entry.book.id === book.id);
   assert.equal(entry.download.state, DownloadState.Downloaded);
@@ -688,7 +694,7 @@ test('a download stays unreadable until file registration completes and duplicat
   await shelf.downloadBook(book); assert.equal(calls, 1); // Ignore a stale UI callback after completion.
   const reader = new ReaderViewModel(app.bookshelf);
   assert.equal(await reader.open(entry.book), true);
-  reader.progress = 0.42; await reader.saveProgress();
+  await reader.attach(pdfViewer()); reader.goToPage(42); await reader.flush();
   const resumed = new ReaderViewModel(app.bookshelf);
   assert.equal(await resumed.open(entry.book), true); assert.equal(resumed.progress, 0.42);
 });
@@ -717,7 +723,7 @@ test('download failure or invalid files preserve bookmarks and history, then all
 
 test('an offline local import opens without an account or download, and an unready open cannot save progress', async () => {
   const app = createDemoApp(); let downloads = 0;
-  const book = new Book('local-import', '本地文件', '测试', BookFormat.EPUB, '').withLocalFile(localFile());
+  const book = new Book('local-import', '本地文件', '测试', BookFormat.PDF, '').withLocalFile(pdfFile());
   const shelf = new BookshelfViewModel(app.bookshelf, {importBook: async () => book},
     {download: async () => { downloads++; throw new Error('unexpected download'); }});
   await shelf.load(); await shelf.importBook();
@@ -726,7 +732,7 @@ test('an offline local import opens without an account or download, and an unrea
   await shelf.downloadBook(entry.book); assert.equal(downloads, 0);
   const reader = new ReaderViewModel(app.bookshelf);
   assert.equal(await reader.open(entry.book), true);
-  reader.progress = 0.25; await reader.saveProgress();
+  await reader.attach(pdfViewer()); reader.goToPage(25); await reader.flush();
   assert.equal((await app.bookshelf.getReadingRecord(book.id)).progress, 0.25);
   const unready = new Book('unready', '仅收藏', '', BookFormat.PDF, '');
   assert.equal(await reader.open(unready), false);

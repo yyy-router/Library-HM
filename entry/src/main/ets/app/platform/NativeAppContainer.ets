@@ -7,11 +7,15 @@ import { common } from '@kit.AbilityKit';
 import { HarmonyBookshelfDatabase } from '../../platform/storage/HarmonyBookshelfDatabase';
 import { PersistentBookshelfRepository } from '../../data/local/PersistentBookshelfRepository';
 import { HarmonyBookFileStore } from '../../platform/storage/HarmonyBookFileStore';
+import { HarmonyReaderSettings } from '../../platform/storage/HarmonyReaderSettings';
 
 const bookshelfDatabase: HarmonyBookshelfDatabase = new HarmonyBookshelfDatabase();
 const bookFiles: HarmonyBookFileStore = new HarmonyBookFileStore();
+const readerSettings: HarmonyReaderSettings = new HarmonyReaderSettings();
 
-export function initializeNativeStorage(context: common.Context): void { bookshelfDatabase.initialize(context); bookFiles.initialize(context); }
+export function initializeNativeStorage(context: common.Context): void {
+  bookshelfDatabase.initialize(context); bookFiles.initialize(context); readerSettings.initialize(context);
+}
 
 export const appContainer: AppContainer = new AppContainer(new HarmonyHttpTransport(), AppConfig.API_BASE_URL,
-  new AssetSessionVault(), new HarmonyImageSourceEncoder(), new PersistentBookshelfRepository(bookshelfDatabase), bookFiles);
+  new AssetSessionVault(), new HarmonyImageSourceEncoder(), new PersistentBookshelfRepository(bookshelfDatabase), bookFiles, readerSettings);

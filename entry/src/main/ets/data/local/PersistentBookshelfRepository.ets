@@ -2,6 +2,7 @@ import { AppError } from '../../core/error/AppError';
 import { Book } from '../../domain/model/Book';
 import { LocalBookFile } from '../../domain/model/LocalBookFile';
 import { ReadingRecord } from '../../domain/model/ReadingRecord';
+import { PageBookmark } from '../../domain/model/PageBookmark';
 import { BookshelfRepository } from '../../domain/repository/BookshelfRepository';
 import { BookshelfDatabase, DatabaseRow } from './BookshelfDatabase';
 import { BookSnapshot } from './BookSnapshot';
@@ -113,6 +114,48 @@ export class PersistentBookshelfRepository implements BookshelfRepository {
   private async findBook(bookId: string): Promise<Book | undefined> {
     const rows = await this.database.query('SELECT book_id, metadata FROM shelf_books WHERE book_id = ?', [bookId]);
     return rows.length > 0 ? this.decodeBook(rows[0]) : undefined;
+  }
+
+  listPageBookmarks(bookId: string): Promise<PageBookmark[]> {
+    return this.run(async () => {
+      const rows = await this.database.query('SELECT p.book_id, p.page_index, p.note, p.created_at, p.updated_at ' +
+        'FROM page_bookmarks p INNER JOIN shelf_books b ON b.book_id = p.book_id WHERE p.book_id = ? ORDER BY p.page_index ASC', [bookId]);
+      return rows.map((row: DatabaseRow) => this.decodeBookmark(row));
+    });
+  }
+
+  savePageBookmark(bookId: string, pageIndex: number, note: string): Promise<PageBookmark> {
+    return this.run(async () => {
+      const now = this.now();
+      const bookmark = new PageBookmark(bookId, pageIndex, note, now, now);
+      if (!bookmark.isValid() || !(await this.findBook(bookId))?.hasLocalFile()) {
+        throw new AppError('INVALID_BOOKMARK', '无法标记此页，请确认书籍仍在书架且备注不超过 2000 字。');
+      }
+      // 单条语句去重并保留创建时间；条件写入防止删除后的迟到操作恢复孤立书签。
+      await this.database.execute('INSERT INTO page_bookmarks (book_id, page_index, note, created_at, updated_at) ' +
+        'SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM shelf_books WHERE book_id = ?) ' +
+        'ON CONFLICT(book_id, page_index) DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at',
+        [bookId, pageIndex, note.trim(), now, now, bookId]);
+      const rows = await this.database.query('SELECT book_id, page_index, note, created_at, updated_at FROM page_bookmarks ' +
+        'WHERE book_id = ? AND page_index = ?', [bookId, pageIndex]);
+      if (rows.length === 0) throw new AppError('INVALID_BOOKMARK', '书籍已从书架移除，无法保存书签。');
+      return this.decodeBookmark(rows[0]);
+    });
+  }
+
+  removePageBookmark(bookId: string, pageIndex: number): Promise<void> {
+    return this.run(async () => {
+      await this.database.execute('DELETE FROM page_bookmarks WHERE book_id = ? AND page_index = ?', [bookId, pageIndex]);
+    });
+  }
+
+  private decodeBookmark(row: DatabaseRow): PageBookmark {
+    if (typeof row.book_id === 'string' && typeof row.page_index === 'number' && typeof row.note === 'string' &&
+      typeof row.created_at === 'number' && typeof row.updated_at === 'number') {
+      const bookmark = new PageBookmark(row.book_id, row.page_index, row.note, row.created_at, row.updated_at);
+      if (bookmark.isValid()) return bookmark;
+    }
+    throw new AppError('BOOKMARK_DATA', '本地书签无法读取，原有数据已保留，请重试。');
   }
 
   private decodeBook(row: DatabaseRow): Book {
