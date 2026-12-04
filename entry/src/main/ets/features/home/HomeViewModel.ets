@@ -129,7 +129,7 @@ export class HomeViewModel {
     this.showMessage('');
     try {
       const result = await this.catalog.search(keyword, 1);
-      if (version !== this.searchVersion || session !== this.session) return;
+      if (version !== this.searchVersion || session !== this.session || this.keyword.trim() !== keyword) return;
       this.results = this.uniqueResults([], result.books);
       this.resultPage = result.page;
       this.resultKeyword = keyword;
@@ -139,7 +139,7 @@ export class HomeViewModel {
       this.searched = true;
       await this.refreshShelf();
     } catch (error) {
-      if (version === this.searchVersion && session === this.session) {
+      if (version === this.searchVersion && session === this.session && this.keyword.trim() === keyword) {
         if (error instanceof AppError && error.code === 'AUTH_REQUIRED') {
           this.clearAccount();
           this.showMessage(error.message);

@@ -127,3 +127,12 @@ test('a failed new search retains the old accepted page so returning to its quer
  const revision=home.searchResultRevision;home.keyword='new';await home.search();assert.equal(home.searchResultRevision,revision);assert.equal(home.results[0].source.id,'1');
  home.keyword='old';await home.loadMore();assert.deepEqual(calls.at(-1),{query:'old',index:2});assert.equal(home.results.length,2);
 });
+for(const failure of [false,true])test(`editing the query invalidates pending first-page results and errors: failure=${failure}`,async()=>{
+ const pending=deferred(),{home,calls}=await fixture(query=>query==='old'?page([book(1)],1,true):pending.promise);
+ const previous=home.results,revision=home.searchResultRevision,session=new AccountSession('42','Reader');home.session=session;
+ home.keyword='A';const searching=home.search();home.keyword='B';
+ if(failure)pending.reject(new AppError('AUTH_REQUIRED','旧搜索的鉴权错误'));else pending.resolve(page([book(2)],1,true));
+ await searching;assert.equal(home.results,previous);assert.equal(home.searchResultRevision,revision);assert.equal(home.message,'');
+ assert.equal(home.session,session);assert.equal(home.busy,false);assert.equal(home.loadingMore,false);
+ await home.loadMore();assert.deepEqual(calls.map(call=>call.query),['old','A']);
+});
