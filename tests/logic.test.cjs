@@ -10,6 +10,8 @@ const { ReadingRecord } = load('domain/model/ReadingRecord.js');
 const { DemoBookCatalogRepository, DemoBookshelfRepository, DemoAccountRepository } = load('data/demo/DemoRepositories.js');
 const { DemoFileImporter } = load('data/demo/DemoFileImporter.js');
 const { HomeViewModel } = load('features/home/HomeViewModel.js');
+const { BookSearchPage } = load('domain/model/BookSearchPage.js');
+const searchPage = (books = [], page = 1, hasMore = false) => new BookSearchPage(books, page, hasMore);
 const { BookshelfViewModel } = load('features/bookshelf/BookshelfViewModel.js');
 const { ReaderViewModel } = load('features/reader/ReaderViewModel.js');
 const { BookDetailsViewModel } = load('features/details/BookDetailsViewModel.js');
@@ -55,7 +57,7 @@ test('new search results have an independent viewport revision and returning pre
   const book = remoteDetailBook();
   const app = createDemoApp();
   const discovery = [book];
-  const home = new HomeViewModel({ getPopular: async () => discovery, search: async () => [book] }, app.bookshelf, app.account);
+  const home = new HomeViewModel({ getPopular: async () => discovery, search: async () => searchPage([book]) }, app.bookshelf, app.account);
   await home.loadRecommendations();
   const discoveryRevision = home.discoveryRevision;
   assert.equal(home.searchResultRevision, 0);
@@ -72,14 +74,14 @@ test('new search results have an independent viewport revision and returning pre
 
 test('failed or superseded searches do not reset the currently accepted search viewport', async () => {
   const app = createDemoApp(); const old = detailDeferred();
-  let response = Promise.resolve([]);
+  let response = Promise.resolve(searchPage());
   const home = new HomeViewModel({ search: () => response }, app.bookshelf, app.account);
   await home.search(); assert.equal(home.searchResultRevision, 1);
   response = old.promise;
   const pending = home.search(); home.clearSearch();
-  response = Promise.resolve([remoteDetailBook()]);
+  response = Promise.resolve(searchPage([remoteDetailBook()]));
   await home.search(); assert.equal(home.searchResultRevision, 2);
-  old.resolve([]); await pending;
+  old.resolve(searchPage()); await pending;
   assert.equal(home.searchResultRevision, 2);
   response = Promise.reject(new AppError('NETWORK_ERROR', '失败'));
   await home.search(); assert.equal(home.searchResultRevision, 2);
@@ -364,11 +366,11 @@ test('a late save cannot mark a different details page as saved and saves contai
 
 test('catalog searches title, author and format; empty query returns demo books', async () => {
   const catalog = new DemoBookCatalogRepository();
-  assert.equal((await catalog.search('')).length, 12);
-  assert.equal((await catalog.search('  pdf ')).length, 4);
-  assert.equal((await catalog.search('指南')).length, 1);
-  assert.equal((await catalog.search('林屿')).length, 1);
-  assert.equal((await catalog.search('no-such-book')).length, 0);
+  assert.equal((await catalog.search('')).books.length, 12);
+  assert.equal((await catalog.search('  pdf ')).books.length, 4);
+  assert.equal((await catalog.search('指南')).books.length, 1);
+  assert.equal((await catalog.search('林屿')).books.length, 1);
+  assert.equal((await catalog.search('no-such-book')).books.length, 0);
 });
 
 test('bookshelf deduplicates IDs and returned list mutations do not alter storage', async () => {
@@ -442,7 +444,7 @@ test('clearing search ignores late success and failure while a normal search sti
   }
   const normal = new HomeViewModel(app.catalog, app.bookshelf, app.account);
   normal.keyword = '指南'; await normal.search();
-  assert.equal(normal.searched, true); assert.deepEqual(normal.results, results);
+  assert.equal(normal.searched, true); assert.deepEqual(normal.results, results.books);
 });
 
 test('a cleared search cannot overwrite or release the busy state of a newer search', async () => {
@@ -452,11 +454,11 @@ test('a cleared search cannot overwrite or release the busy state of a newer sea
   home.keyword = 'old'; const old = home.search(); home.clearSearch();
   home.keyword = 'new'; const current = home.search();
   assert.equal(finish.length, 2);
-  finish[0]([]); await old;
+  finish[0](searchPage()); await old;
   assert.equal(home.busy, true); assert.equal(home.searched, false); assert.equal(home.keyword, 'new');
   const results = await app.catalog.search('指南');
   finish[1](results); await current;
-  assert.equal(home.busy, false); assert.equal(home.searched, true); assert.deepEqual(home.results, results);
+  assert.equal(home.busy, false); assert.equal(home.searched, true); assert.deepEqual(home.results, results.books);
 });
 
 test('clearing search and old search completion do not unlock a pending account operation', async () => {
@@ -468,7 +470,7 @@ test('clearing search and old search completion do not unlock a pending account 
   home.email = 'synthetic@example.invalid'; home.password = 'synthetic-password';
   const login = home.signIn();
   home.clearSearch(); assert.equal(home.busy, true);
-  finishSearch([]); await old; assert.equal(home.busy, true);
+  finishSearch(searchPage()); await old; assert.equal(home.busy, true);
   finishLogin(new AccountSession('synthetic-user', '测试读者'));
   await login; assert.equal(home.busy, false);
   assert.equal(home.session.accountId, 'synthetic-user');
@@ -524,10 +526,10 @@ test('guests load popular books and signed-in readers use only the recommendatio
 
 test('recommendations preserve upstream order, clear stale data on failure and reset on logout', async () => {
   const app = createDemoApp();
-  const source = (await app.catalog.search('')).slice(0, 3).reverse();
+  const source = (await app.catalog.search('')).books.slice(0, 3).reverse();
   let fail = false;
   const catalog = {
-    search: async () => [],
+    search: async () => searchPage(),
     getRecommended: async () => { if (fail) throw new AppError('INVALID_RESPONSE', '测试：书目格式无效'); return source; },
     getPopular: async () => []
   };
@@ -548,22 +550,22 @@ test('logging out ignores a late recommendation response from the prior session'
   const app = createDemoApp();
   let resolveList;
   const response = new Promise(resolve => { resolveList = resolve; });
-  const popular = (await app.catalog.search('')).slice(0, 1);
-  const catalog = { search: async () => [], getRecommended: () => response, getPopular: async () => popular };
+  const popular = (await app.catalog.search('')).books.slice(0, 1);
+  const catalog = { search: async () => searchPage(), getRecommended: () => response, getPopular: async () => popular };
   const home = new HomeViewModel(catalog, app.bookshelf, app.account);
   home.session = new AccountSession('synthetic-user', '测试读者');
   const loading = home.loadRecommendations();
   await home.signOut();
-  resolveList(await app.catalog.search('')); await loading;
+  resolveList((await app.catalog.search('')).books); await loading;
   assert.equal(home.recommendationState, RecommendationState.Ready);
   assert.deepEqual(home.recommendations, popular);
 });
 
 test('logging in replaces popular books and ignores a late anonymous discovery response', async () => {
   const app = createDemoApp();
-  const source = await app.catalog.search('');
+  const source = (await app.catalog.search('')).books;
   let resolvePopular;
-  const catalog = { search: async () => [], getPopular: () => new Promise(resolve => { resolvePopular = resolve; }),
+  const catalog = { search: async () => searchPage(), getPopular: () => new Promise(resolve => { resolvePopular = resolve; }),
     getRecommended: async () => source.slice(1, 3) };
   const home = new HomeViewModel(catalog, app.bookshelf, {
     signIn: async () => new AccountSession('synthetic-user', '测试读者')
@@ -579,7 +581,7 @@ test('logging in replaces popular books and ignores a late anonymous discovery r
 });
 
 test('confirmed search authentication failure clears the account and loads public books without a stuck spinner', async () => {
-  const app = createDemoApp(); const popular = (await app.catalog.search('')).slice(0, 2);
+  const app = createDemoApp(); const popular = (await app.catalog.search('')).books.slice(0, 2);
   const home = new HomeViewModel({ search: async () => { throw new AppError('AUTH_REQUIRED', '测试：登录失效'); },
     getRecommended: async () => [], getPopular: async () => popular }, app.bookshelf, app.account);
   home.session = new AccountSession('synthetic-user', '测试读者'); home.keyword = 'book';
@@ -590,13 +592,13 @@ test('confirmed search authentication failure clears the account and loads publi
 });
 
 test('slow authentication recovery cannot overwrite a newer login or search message', async () => {
-  const app = createDemoApp(); const results = (await app.catalog.search('')).slice(0, 1);
+  const app = createDemoApp(); const results = (await app.catalog.search('')).books.slice(0, 1);
   for (const action of ['login', 'search']) {
     let releasePopular, notifyRecovery, searches = 0;
     const recovering = new Promise(resolve => { notifyRecovery = resolve; });
     const home = new HomeViewModel({ search: async () => {
       if (++searches === 1) throw new AppError('AUTH_REQUIRED', '测试：旧登录失效');
-      return results;
+      return searchPage(results);
     }, getRecommended: async () => [], getPopular: () => {
       notifyRecovery(); return new Promise(resolve => { releasePopular = resolve; });
     } }, app.bookshelf, { signIn: async () => new AccountSession('new-account', '新读者') });

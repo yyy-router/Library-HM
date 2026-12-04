@@ -66,7 +66,7 @@ test('unrelated or unspecified configuration updates retain the last valid readi
 test('reader document builder keeps the Index receiver when invoked by a child and reads current surface state', () => {
   // Exercise the actual binding expression; this checks JavaScript receiver semantics, not ArkUI rendering.
   const source=fs.readFileSync('entry/src/main/ets/pages/Index.ets','utf8');
-  const start=source.indexOf('ReaderPage({'); assert.ok(start>=0);
+  const start=source.search(/\bReaderPage\(\{/); assert.ok(start>=0);
   const parsed=ts.createSourceFile('reader-binding.ts',source.slice(start),ts.ScriptTarget.Latest,true);
   const properties=parsed.statements[0].expression.arguments[0].properties;
   const binding=properties.find(property=>property.name?.getText(parsed)==='document').initializer.getText(parsed);
@@ -738,6 +738,7 @@ for(const choice of ['continue','return'])test(`last accepted page save failure 
   f.shelf.saveReadingRecord=async record=>{await(record.locator==='pdf:v1:2:10'?first.promise:last.promise);await save(record);};
   const Subject=componentMethods('pages/Index.ets',['closeReader','finishCloseReader']);
   const subject=new Subject();subject.readerViewModel=f.reader;subject.readerOpenVersion=0;
+  subject.epubVisible=false;subject.epubViewModel={dispose(){}};
   subject.readerClosing=false;subject.readerVisible=true;subject.bookshelfViewModel={load(){}};
   let alert;subject.getUIContext=()=>({showAlertDialog:value=>{alert=value;}});
   f.driver.page(2);await turn();const closing=subject.closeReader();f.driver.page(3);

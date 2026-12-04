@@ -3,21 +3,39 @@ import { isHttpsUrl } from '../../core/network/HttpClient';
 import { HttpParameter } from '../../core/network/HttpTypes';
 import { Book, BookFormat } from '../../domain/model/Book';
 import { BookDetails } from '../../domain/model/BookDetails';
+import { BookSearchPage } from '../../domain/model/BookSearchPage';
 import { RemoteBookSource } from '../../domain/model/RemoteBookSource';
 import { BookCatalogRepository } from '../../domain/repository/BookCatalogRepository';
 import { EapiClient } from './EapiClient';
-import { EapiAuthor, EapiBook, readBookText, readId, readText } from './EapiTypes';
+import { EapiAuthor, EapiBook, readBookText, readCount, readId, readText } from './EapiTypes';
 
 export class EapiBookCatalogRepository implements BookCatalogRepository {
   private readonly api: EapiClient;
   constructor(api: EapiClient) { this.api = api; }
 
-  async search(keyword: string): Promise<Book[]> {
+  async search(keyword: string, page: number = 1): Promise<BookSearchPage> {
     if (!keyword.trim()) throw new AppError('EMPTY_SEARCH', '请输入书名或作者。');
+    if (!Number.isSafeInteger(page) || page < 1) throw new AppError('INVALID_PAGE', '搜索页码无效。');
     const result = await this.api.post('/eapi/book/search', [new HttpParameter('message', keyword.trim()),
-      new HttpParameter('page', '1'), new HttpParameter('limit', '20'),
+      new HttpParameter('page', `${page}`), new HttpParameter('limit', '20'),
       new HttpParameter('extensions[]', 'epub'), new HttpParameter('extensions[]', 'pdf')]);
-    return this.mapBooks(result.books);
+    const books = this.mapBooks(result.books);
+    const pagination = result.pagination;
+    let total: number | undefined;
+    if (pagination !== undefined && pagination !== null) {
+      if (typeof pagination !== 'object' || Array.isArray(pagination)) throw new AppError('INVALID_RESPONSE', '搜索分页信息无效，请重试。');
+      if (pagination.current !== undefined && readCount(pagination.current) !== page) {
+        throw new AppError('INVALID_RESPONSE', '书源返回了其他页的结果，请重试。');
+      }
+      if (pagination.total_pages !== undefined) {
+        total = readCount(pagination.total_pages);
+        if (total === undefined || (result.books!.length > 0 && total < page)) {
+          throw new AppError('INVALID_RESPONSE', '搜索分页信息无效，请重试。');
+        }
+      }
+    }
+    // 上游可能限制每页数量；缺失分页信息时一直取到空页，不根据映射/去重后的条数推断结束。
+    return new BookSearchPage(books, page, result.books!.length > 0 && (total === undefined || page < total));
   }
 
   async getRecommended(): Promise<Book[]> {

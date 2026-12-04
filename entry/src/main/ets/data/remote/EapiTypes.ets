@@ -31,11 +31,13 @@ export interface EapiBook {
   href?: string;
 }
 export interface EapiFile { downloadLink?: string; filename?: string; }
+export interface EapiPagination { current?: number | string; total_pages?: number | string; }
 export interface EapiEnvelope {
   success?: number | boolean;
   error?: string;
   user?: EapiUser;
   books?: EapiBook[];
+  pagination?: EapiPagination;
   book?: EapiBook;
   file?: EapiFile;
   downloadLink?: string;

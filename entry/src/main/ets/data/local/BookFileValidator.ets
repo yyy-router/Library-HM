@@ -7,6 +7,20 @@ export interface BookFileReader {
   read(offset: number, length: number): Promise<Uint8Array>;
 }
 
+export class BookZipEntry {
+  readonly name: string;
+  readonly offset: number;
+  readonly compressed: number;
+  readonly size: number;
+  readonly method: number;
+  readonly crc: number;
+  readonly externalAttributes: number;
+  constructor(name: string, offset: number, compressed: number, size: number, method: number, crc: number, externalAttributes: number = 0) {
+    this.name = name; this.offset = offset; this.compressed = compressed; this.size = size;
+    this.method = method; this.crc = crc; this.externalAttributes = externalAttributes;
+  }
+}
+
 class ZipDirectory {
   readonly count: number;
   readonly offset: number;
@@ -51,7 +65,12 @@ export class BookFileValidator {
     return format;
   }
 
-  private static async epub(file: BookFileReader, prefix: Uint8Array, signal?: DownloadSignal): Promise<void> {
+  static async inspectEpub(file: BookFileReader): Promise<BookZipEntry[]> {
+    if (!Number.isSafeInteger(file.size) || file.size < 58 || file.size > 1024 * 1024 * 1024) BookFileValidator.invalid();
+    return BookFileValidator.epub(file, await BookFileValidator.read(file, 0, Math.min(64, file.size)));
+  }
+
+  private static async epub(file: BookFileReader, prefix: Uint8Array, signal?: DownloadSignal): Promise<BookZipEntry[]> {
     if (prefix.length < 58 || BookFileValidator.u32(prefix, 0) !== 0x04034b50 || (BookFileValidator.u16(prefix, 6) & ~0x800) !== 0 ||
       BookFileValidator.u16(prefix, 8) !== 0 || BookFileValidator.u32(prefix, 18) !== 20 || BookFileValidator.u32(prefix, 22) !== 20 ||
       BookFileValidator.u16(prefix, 26) !== 8 || BookFileValidator.u16(prefix, 28) !== 0 ||
@@ -62,6 +81,7 @@ export class BookFileValidator {
     let container = false;
     const names = new Set<string>();
     const extents: ZipExtent[] = [];
+    const entries: BookZipEntry[] = [];
     for (let index = 0; index < directory.count; index++) {
       BookFileValidator.check(signal);
       if (position + 46 > directory.offset + directory.size) BookFileValidator.invalid();
@@ -94,6 +114,8 @@ export class BookFileValidator {
         if (localValues.compressed !== values.compressed || localValues.uncompressed !== values.uncompressed) BookFileValidator.invalid();
       }
       extents.push(new ZipExtent(values.offset, dataEnd));
+      entries.push(new BookZipEntry(name, dataStart, values.compressed, values.uncompressed, method,
+        BookFileValidator.u32(entry, 16), BookFileValidator.u32(entry, 38)));
       if (name === 'mimetype') mimetype = values.offset === 0 && values.compressed === 20 && values.uncompressed === 20;
       if (name === 'META-INF/container.xml') container = values.compressed > 0 && values.uncompressed > 0;
       position += 46 + nameLength + extra + comment;
@@ -103,6 +125,7 @@ export class BookFileValidator {
       if (extents[index].start < extents[index - 1].end) BookFileValidator.invalid();
     }
     if (!mimetype || !container || position !== directory.offset + directory.size) BookFileValidator.invalid();
+    return entries;
   }
 
   private static async directory(file: BookFileReader): Promise<ZipDirectory> {

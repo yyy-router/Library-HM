@@ -339,7 +339,7 @@ test('production repositories share real HTTP login/profile/search/recommendatio
   assert.equal(session.displayName, 'Reader'); assert.equal(session.remainingDownloads, 7);
   assert.ok(!JSON.stringify(session).includes('synthetic-key'));
   assert.ok(!(await vault.read()).includes('synthetic-password'));
-  const results = await app.catalog.search('中文'); const recommended = await app.catalog.getRecommended();
+  const results = (await app.catalog.search('中文')).books; const recommended = await app.catalog.getRecommended();
   assert.equal(results[0].isDemo, false); assert.equal(results[0].source.id, '1');
   assert.equal(results[0].asBookmark().source.hash, 'hash-a'); assert.equal(results[0].hasLocalFile(), false);
   assert.equal(recommended[0].id, results[0].id);

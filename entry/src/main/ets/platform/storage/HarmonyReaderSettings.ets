@@ -42,6 +42,32 @@ export class HarmonyReaderSettings implements ReaderSettingsRepository {
     }
     return this.opening;
   }
+  getEpubFontSize(): Promise<number> {
+    return this.run(async () => {
+      const value = await (await this.open()).get('epub_font_size', 20);
+      return typeof value === 'number' && Number.isInteger(value) && value >= 16 && value <= 32 ? value : 20;
+    });
+  }
+  saveEpubFontSize(size: number): Promise<void> {
+    return this.run(async () => {
+      if (!Number.isInteger(size) || size < 16 || size > 32) throw new AppError('READER_SETTINGS', 'EPUB 字号无效。');
+      const store = await this.open(), previous = await store.get('epub_font_size', 20);
+      await store.put('epub_font_size', size);
+      try { await store.flush(); }
+      catch { await store.put('epub_font_size', previous); throw new AppError('READER_SETTINGS', 'EPUB 字号保存失败。'); }
+    });
+  }
+  getEpubPageButtons(): Promise<boolean> {
+    return this.run(async () => (await (await this.open()).get('epub_show_page_buttons', false)) === true);
+  }
+  saveEpubPageButtons(visible: boolean): Promise<void> {
+    return this.run(async () => {
+      const store = await this.open(), previous = await store.get('epub_show_page_buttons', false);
+      await store.put('epub_show_page_buttons', visible);
+      try { await store.flush(); }
+      catch { await store.put('epub_show_page_buttons', previous); throw new AppError('READER_SETTINGS', '翻页按钮设置保存失败。'); }
+    });
+  }
   private run<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.pending.then(operation);
     this.pending = result.then(() => {}, () => {});

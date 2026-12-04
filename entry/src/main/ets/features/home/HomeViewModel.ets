@@ -26,6 +26,10 @@ export class HomeViewModel {
   recommendationMessage: string = '';
   discoveryRevision: number = 0;
   searchResultRevision: number = 0;
+  loadingMore: boolean = false;
+  hasMoreResults: boolean = false;
+  loadMoreMessage: string = '';
+  loadMorePaused: boolean = false;
   collectedBookKeys: string[] = [];
   shelfReady: boolean = false;
   shelfLoading: boolean = false;
@@ -34,6 +38,10 @@ export class HomeViewModel {
   private recommendationVersion: number = 0;
   private searchVersion: number = 0;
   private searching: boolean = false;
+  private moreVersion: number = 0;
+  private resultPage: number = 0;
+  private resultKeyword: string = '';
+  private resultAccountId: string = '';
   private readonly catalog: BookCatalogRepository;
   private readonly bookshelf: BookshelfRepository;
   private readonly account: AccountRepository;
@@ -84,6 +92,14 @@ export class HomeViewModel {
 
   clearSearch(): void {
     this.searchVersion++;
+    this.moreVersion++;
+    this.loadingMore = false;
+    this.hasMoreResults = false;
+    this.loadMoreMessage = '';
+    this.loadMorePaused = false;
+    this.resultPage = 0;
+    this.resultKeyword = '';
+    this.resultAccountId = '';
     if (this.searching) {
       this.searching = false;
       this.busy = false;
@@ -103,18 +119,27 @@ export class HomeViewModel {
   async search(): Promise<void> {
     if (this.busy) return;
     const version = ++this.searchVersion;
+    const keyword = this.keyword.trim(), session = this.session;
+    this.moreVersion++;
+    this.loadingMore = false;
+    this.loadMoreMessage = '';
+    this.loadMorePaused = false;
     this.searching = true;
     this.busy = true;
     this.showMessage('');
     try {
-      const results = await this.catalog.search(this.keyword);
-      if (version !== this.searchVersion) return;
-      this.results = results;
+      const result = await this.catalog.search(keyword, 1);
+      if (version !== this.searchVersion || session !== this.session || this.keyword.trim() !== keyword) return;
+      this.results = this.uniqueResults([], result.books);
+      this.resultPage = result.page;
+      this.resultKeyword = keyword;
+      this.resultAccountId = this.session?.accountId ?? '';
+      this.hasMoreResults = result.hasMore;
       this.searchResultRevision++;
       this.searched = true;
       await this.refreshShelf();
     } catch (error) {
-      if (version === this.searchVersion) {
+      if (version === this.searchVersion && session === this.session && this.keyword.trim() === keyword) {
         if (error instanceof AppError && error.code === 'AUTH_REQUIRED') {
           this.clearAccount();
           this.showMessage(error.message);
@@ -129,6 +154,46 @@ export class HomeViewModel {
         this.busy = false;
       }
     }
+  }
+
+  async loadMore(retry: boolean = false): Promise<void> {
+    if (!this.searched || !this.results.length || !this.hasMoreResults || this.busy || this.loadingMore ||
+      (!retry && (this.loadMoreMessage.length > 0 || this.loadMorePaused)) ||
+      this.keyword.trim() !== this.resultKeyword || (this.session?.accountId ?? '') !== this.resultAccountId) return;
+    const version = this.searchVersion, task = ++this.moreVersion, session = this.session;
+    const keyword = this.resultKeyword, page = this.resultPage + 1;
+    this.loadingMore = true;
+    this.loadMoreMessage = '';
+    this.loadMorePaused = false;
+    try {
+      const result = await this.catalog.search(keyword, page);
+      if (version !== this.searchVersion || task !== this.moreVersion || session !== this.session || this.keyword.trim() !== keyword) return;
+      const books = this.uniqueResults(this.results, result.books);
+      this.loadMorePaused = books.length === this.results.length && result.hasMore;
+      this.results = books;
+      this.resultPage = result.page;
+      this.hasMoreResults = result.hasMore;
+      await this.refreshShelf();
+    } catch (error) {
+      if (version !== this.searchVersion || task !== this.moreVersion || session !== this.session || this.keyword.trim() !== keyword) return;
+      if (error instanceof AppError && error.code === 'AUTH_REQUIRED') {
+        this.clearAccount(); this.showMessage(error.message); await this.loadRecommendations(); return;
+      }
+      this.loadMoreMessage = error instanceof AppError ? error.message : '加载失败，请重试。';
+    } finally {
+      if (version === this.searchVersion && task === this.moreVersion) this.loadingMore = false;
+    }
+  }
+
+  private uniqueResults(existing: Book[], incoming: Book[]): Book[] {
+    const key = (book: Book): string => book.source?.id ? `${book.source.origin}:${book.source.id}` : book.id;
+    const seen = new Set(existing.map((book: Book) => key(book)));
+    const books = existing.slice();
+    for (const book of incoming) {
+      const identity = key(book);
+      if (!seen.has(identity)) { seen.add(identity); books.push(book); }
+    }
+    return books;
   }
 
   async signIn(): Promise<void> {

@@ -1,5 +1,5 @@
 import { appContainer } from '../app/platform/NativeAppContainer';
-import { Book } from '../domain/model/Book';
+import { Book, BookFormat } from '../domain/model/Book';
 import { BookshelfPage } from '../features/bookshelf/BookshelfPage';
 import { BookshelfViewModel } from '../features/bookshelf/BookshelfViewModel';
 import { HomePage } from '../features/home/HomePage';
@@ -14,6 +14,10 @@ import { ReaderIcon } from '../shared/components/ReaderIcon';
 import { ReaderTheme } from '../shared/theme/ReaderTheme';
 import { HarmonyPdfView } from '../platform/reader/HarmonyPdfView';
 import { PdfReader } from '../domain/service/PdfReader';
+import { EpubReader } from '../domain/service/EpubReader';
+import { EpubReaderViewModel } from '../features/reader/EpubReaderViewModel';
+import { EpubReaderPage } from '../features/reader/EpubReaderPage';
+import { HarmonyReaderKitView } from '../platform/reader/HarmonyReaderKitView';
 
 @Entry
 @Component
@@ -21,6 +25,7 @@ struct Index {
   @State private activeTab: number = 0;
   @State private readerVisible: boolean = false;
   @State private readerClosing: boolean = false;
+  @State private epubVisible: boolean = false;
   @StorageLink('appInForeground') @Watch('foregroundChanged') private appInForeground: boolean = true;
   @State private shelfDragging: boolean = false;
   @State private detailsVisible: boolean = false;
@@ -34,6 +39,7 @@ struct Index {
   @State private bookshelfViewModel: BookshelfViewModel = new BookshelfViewModel(
     appContainer.bookshelf, appContainer.importer, appContainer.downloader, appContainer.files);
   @State private readerViewModel: ReaderViewModel = new ReaderViewModel(appContainer.bookshelf, appContainer.files, appContainer.readerSettings);
+  @State private epubViewModel: EpubReaderViewModel = new EpubReaderViewModel(appContainer.bookshelf, appContainer.files, appContainer.epub, appContainer.readerSettings);
   @State private detailsViewModel: BookDetailsViewModel = new BookDetailsViewModel(
     appContainer.catalog, appContainer.bookshelf);
   private loginController: CustomDialogController = new CustomDialogController({
@@ -52,6 +58,7 @@ struct Index {
   aboutToDisappear(): void {
     this.readerOpenVersion++;
     this.readerViewModel.dispose();
+    this.epubViewModel.dispose();
     this.detailsOpenVersion++;
     this.detailsViewModel.close();
     this.loginController.close();
@@ -60,30 +67,38 @@ struct Index {
 
   private async openBook(book: Book): Promise<void> {
     const version = ++this.readerOpenVersion;
-    const opened = await this.readerViewModel.open(book);
+    const epub = (book.localFile?.format || book.format) === BookFormat.EPUB;
+    if (epub) this.readerViewModel.dispose();
+    else this.epubViewModel.dispose();
+    const opened = epub ? await this.epubViewModel.open(book) : await this.readerViewModel.open(book);
     if (version !== this.readerOpenVersion) return;
     if (opened) {
+      this.epubVisible = epub;
       this.readerVisible = true;
     } else {
-      const invalid = this.readerViewModel.invalidLocalFile;
+      const invalid = epub ? this.epubViewModel.invalidLocalFile : this.readerViewModel.invalidLocalFile;
       if (invalid) this.bookshelfViewModel.invalidateLocalFile(book.id, invalid);
-      this.bookshelfViewModel.message = this.readerViewModel.message;
+      this.bookshelfViewModel.message = epub ? this.epubViewModel.message : this.readerViewModel.message;
     }
   }
 
   private foregroundChanged(): void {
-    if (!this.appInForeground && this.readerVisible) this.readerViewModel.saveProgress();
+    if (!this.appInForeground && this.readerVisible) {
+      if (this.epubVisible) this.epubViewModel.flush();
+      else this.readerViewModel.saveProgress();
+    }
   }
 
   private async closeReader(): Promise<void> {
     if (this.readerClosing) return;
     const version = ++this.readerOpenVersion;
     this.readerClosing = true;
-    const saved = await this.readerViewModel.prepareToClose();
+    const saved = this.epubVisible ? await this.epubViewModel.prepareToClose() : await this.readerViewModel.prepareToClose();
     if (version !== this.readerOpenVersion) return;
     if (!saved) {
       this.getUIContext().showAlertDialog({
-        title: '阅读进度尚未保存', message: '可以继续阅读并重试保存，或保留原有进度返回书架。',
+        title: this.epubVisible && this.epubViewModel.fontSaveFailed ? '阅读设置尚未保存' : '阅读进度尚未保存',
+        message: this.epubVisible && this.epubViewModel.fontSaveFailed ? '字号未能保存，可以继续阅读并重试保存，或保留原有记录和设置返回书架。' : '可以继续阅读并重试保存，或保留原有进度返回书架。',
         primaryButton: { value: '继续阅读', action: () => { this.readerClosing = false; } },
         secondaryButton: { value: '返回书架', action: () => this.finishCloseReader() },
         cancel: () => { this.readerClosing = false; }
@@ -96,6 +111,7 @@ struct Index {
   private finishCloseReader(): void {
     this.readerOpenVersion++;
     this.readerViewModel.dispose();
+    this.epubViewModel.dispose();
     this.readerVisible = false;
     this.readerClosing = false;
     this.activeTab = 1;
@@ -219,6 +235,17 @@ struct Index {
   }
 
   @Builder
+  epubViewport() {
+    ForEach([this.epubViewModel.surfaceVersion], (surface: number) => {
+      HarmonyReaderKitView({ onReady: (reader: EpubReader) => {
+        if (surface === this.epubViewModel.surfaceVersion) this.epubViewModel.attach(reader);
+        else reader.close();
+      }, onRelease: (reader: EpubReader) => this.epubViewModel.detach(reader),
+        onFailure: (message: string) => { if (surface === this.epubViewModel.surfaceVersion) this.epubViewModel.reportRenderFailure(message); } })
+    }, (surface: number) => surface.toString())
+  }
+
+  @Builder
   tabItem(index: number, title: string, icon: string) {
     Button({ type: ButtonType.Normal }) {
       Column({ space: 3 }) {
@@ -266,8 +293,13 @@ struct Index {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
         if (this.readerVisible) {
-          ReaderPage({ viewModel: this.readerViewModel, pageWidth: this.pageWidth, closing: this.readerClosing,
-            document: () => { this.pdfViewport(); }, onBack: () => { this.closeReader(); } })
+          if (this.epubVisible) {
+            EpubReaderPage({ viewModel: this.epubViewModel, closing: this.readerClosing,
+              document: () => { this.epubViewport(); }, onBack: () => { this.closeReader(); } })
+          } else {
+            ReaderPage({ viewModel: this.readerViewModel, pageWidth: this.pageWidth, closing: this.readerClosing,
+              document: () => { this.pdfViewport(); }, onBack: () => { this.closeReader(); } })
+          }
         } else {
           if (this.activeTab === 0) {
             AccountHeader({ viewModel: this.homeViewModel, pageWidth: this.pageWidth,

@@ -2,6 +2,7 @@ import { AppError } from '../../core/error/AppError';
 import { AccountSession } from '../../domain/model/AccountSession';
 import { Book } from '../../domain/model/Book';
 import { BookDetails } from '../../domain/model/BookDetails';
+import { BookSearchPage } from '../../domain/model/BookSearchPage';
 import { LocalBookFile } from '../../domain/model/LocalBookFile';
 import { ReadingRecord } from '../../domain/model/ReadingRecord';
 import { PageBookmark } from '../../domain/model/PageBookmark';
@@ -13,10 +14,12 @@ import { createDemoBooks } from './DemoBooks';
 export class DemoBookCatalogRepository implements BookCatalogRepository {
   private readonly books: Book[] = createDemoBooks();
 
-  async search(keyword: string): Promise<Book[]> {
+  async search(keyword: string, page: number = 1): Promise<BookSearchPage> {
+    if (!Number.isSafeInteger(page) || page < 1) throw new AppError('INVALID_PAGE', '搜索页码无效。');
     const query = keyword.trim().toLowerCase();
-    return this.books.filter((book: Book) =>
+    const books = this.books.filter((book: Book) =>
       `${book.title} ${book.author} ${book.format}`.toLowerCase().includes(query));
+    return new BookSearchPage(books.slice((page - 1) * 20, page * 20), page, page * 20 < books.length);
   }
 
   async getRecommended(): Promise<Book[]> {

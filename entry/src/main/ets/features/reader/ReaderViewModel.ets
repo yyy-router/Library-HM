@@ -69,7 +69,7 @@ export class ReaderViewModel {
       return false;
     }
     if ((book.localFile!.format || book.format) !== BookFormat.PDF) {
-      this.message = 'EPUB 阅读器尚未接入，收藏与本地文件已保留。';
+      this.message = '此阅读视图仅支持 PDF，请使用 EPUB 阅读器打开。';
       return false;
     }
     this.busy = true;

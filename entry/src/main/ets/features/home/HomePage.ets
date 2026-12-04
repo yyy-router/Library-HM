@@ -35,7 +35,7 @@ export struct HomePage {
   }
 
   private caption(): string {
-    if (this.viewModel.searched) return `${this.viewModel.results.length} 本搜索结果`;
+    if (this.viewModel.searched) return `已加载 ${this.viewModel.results.length} 本图书`;
     if (!this.viewModel.session) return '看看大家最近在读什么。';
     return '根据你的阅读发现好书。';
   }
@@ -82,6 +82,33 @@ export struct HomePage {
   }
 
   @Builder
+  catalogFooter(paginated: boolean) {
+    Column() {
+      if (paginated) {
+        Row({ space: 10 }) {
+          if (this.viewModel.loadingMore) {
+            LoadingProgress().width(20).height(20).color(ReaderTheme.BLUE)
+            Text('正在加载更多').fontSize(13).fontColor(ReaderTheme.SECONDARY)
+          } else if (this.viewModel.loadMoreMessage) {
+            Text(this.viewModel.loadMoreMessage).fontSize(13).fontColor(ReaderTheme.SECONDARY)
+              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+            Button('重试', { type: ButtonType.Normal }).fontSize(13).fontColor(ReaderTheme.BLUE)
+              .backgroundColor(Color.Transparent).enabled(!this.viewModel.busy)
+              .onClick(() => { this.viewModel.loadMore(true); })
+          } else if (this.viewModel.hasMoreResults) {
+            Button(this.viewModel.loadMorePaused ? '继续加载' : '上拉加载更多', { type: ButtonType.Normal })
+              .fontSize(13).fontColor(ReaderTheme.SECONDARY).backgroundColor(Color.Transparent)
+              .enabled(!this.viewModel.busy).onClick(() => { this.viewModel.loadMore(true); })
+          } else {
+            Text('已经到底了').fontSize(13).fontColor(ReaderTheme.MUTED)
+          }
+        }.width('100%').height(56).justifyContent(FlexAlign.Center).padding({ left: 12, right: 12 })
+      }
+      this.navigationClearance()
+    }.width('100%')
+  }
+
+  @Builder
   recommendationState() {
     Column({ space: 15 }) {
       if (this.viewModel.recommendationState === RecommendationState.Loading) {
@@ -112,9 +139,10 @@ export struct HomePage {
   }
 
   @Builder
-  catalogFlow(books: Book[], revision: number) {
-    WaterFlow({ footer: this.navigationClearance }) {
-      ForEach(books, (book: Book) => {
+  catalogFlow(revision: number, paginated: boolean = false) {
+    WaterFlow({ footer: () => { this.catalogFooter(paginated); } }) {
+      // 直接观察仓库结果；Builder 的数组参数会保留首次渲染时的引用，无法跟随追加更新。
+      ForEach(paginated ? this.viewModel.results : this.viewModel.recommendations, (book: Book) => {
         FlowItem() {
           CatalogCard({ book: book, cardWidth: this.cardWidth(), collected: this.viewModel.isCollected(book),
             actionEnabled: !this.viewModel.busy && this.viewModel.shelfReady && !this.viewModel.shelfLoading,
@@ -124,6 +152,7 @@ export struct HomePage {
         }
         // 百分比宽度在设备上可能按整个 WaterFlow 解析，保持明确列宽。
         .width(this.cardWidth())
+        .id(`${paginated ? 'search-book' : 'discovery-book'}:${book.id}`)
       }, (book: Book) => `${revision}:${book.id}`)
     }
     .columnsTemplate('1fr '.repeat(this.columns()).trim())
@@ -131,6 +160,7 @@ export struct HomePage {
     .rowsGap(22)
     .cachedCount(4)
     .scrollBar(BarState.Auto)
+    .onReachEnd(() => { if (paginated) this.viewModel.loadMore(); })
     .width('100%')
     .onAreaChange((_oldArea: Area, area: Area) => {
       const width = Number(area.width);
@@ -182,7 +212,7 @@ export struct HomePage {
         // 发现列表常驻，切换搜索时只隐藏，保留其原生滚动状态。
         Column() {
           if (this.viewModel.recommendations.length > 0) {
-            this.catalogFlow(this.viewModel.recommendations, this.viewModel.discoveryRevision)
+            this.catalogFlow(this.viewModel.discoveryRevision)
           } else {
             Scroll() {
               Column() { this.recommendationState() }.width('100%').padding({ bottom: 80 })
@@ -202,7 +232,7 @@ export struct HomePage {
           ForEach([this.viewModel.searchResultRevision], (revision: number) => {
             Column() {
               if (this.viewModel.results.length > 0) {
-                this.catalogFlow(this.viewModel.results, revision)
+                this.catalogFlow(revision, true)
               } else {
                 Scroll() {
                   Column() { EmptyState({ title: '暂无搜索结果', description: '换个书名或作者试试。' }) }
