@@ -38,6 +38,11 @@ export struct EpubSettingsDialog {
       if (this.viewModel.settingsMessage) {
         Text(this.viewModel.settingsMessage).fontSize(13).fontColor(ReaderTheme.DANGER)
       }
+      if (this.viewModel.fontSaveFailed) {
+        Button('重试保存字号', { type: ButtonType.Normal }).fontColor(ReaderTheme.BLUE).backgroundColor(ReaderTheme.BLUE_TINT)
+          .enabled(!this.viewModel.settingsSaving && !this.viewModel.navigating)
+          .onClick(() => { this.viewModel.retryFontSave(); })
+      }
     }.padding(28).width('86%').constraintSize({ maxWidth: 460 }).backgroundColor(ReaderTheme.SURFACE).borderRadius(24)
   }
 }

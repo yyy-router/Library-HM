@@ -32,6 +32,8 @@ export class HarmonyReaderKitReader implements EpubReader {
   private expected: string = '';
   private timer: number = -1;
   private resizeTimer: number = -1;
+  private layoutRevision: number = 0;
+  private appliedLayoutRevision: number = 0;
   private pageListener: (data: readerCore.PageDataInfo) => void = (data: readerCore.PageDataInfo) => this.pageShown(data);
   constructor(controller: readerCore.ReaderComponentController, context: common.UIAbilityContext, viewport: EpubViewport,
     onError: (message: string) => void = () => {}) {
@@ -60,6 +62,7 @@ export class HarmonyReaderKitReader implements EpubReader {
       this.controller.registerBookParser(document.parser);
       this.controller.on('pageShow', this.pageListener);
       this.configure();
+      this.appliedLayoutRevision = this.layoutRevision;
       const actual = await this.play(position);
       if (!actual) throw new AppError('EPUB_CLOSED', '阅读器已关闭。');
       return actual;
@@ -105,7 +108,10 @@ export class HarmonyReaderKitReader implements EpubReader {
   private pageShown(data: readerCore.PageDataInfo): void {
     if (this.closed) return;
     if (data.state === readerCore.PageState.OPEN_BOOK_FAIL) {
-      this.pending?.(undefined, new AppError('EPUB_RENDER', 'EPUB 正文排版失败，请重新打开。')); return;
+      const error = new AppError('EPUB_RENDER', 'EPUB 正文排版失败，请重新打开。');
+      if (this.pending) this.pending(undefined, error);
+      else this.onError(error.message);
+      return;
     }
     if (data.state !== readerCore.PageState.PAGE_ON_SHOW) return;
     const spine = this.document?.spines.find((item) => item.index === data.resourceIndex);
@@ -117,6 +123,7 @@ export class HarmonyReaderKitReader implements EpubReader {
       Number.isSafeInteger(offset) && offset >= 0 ? offset : 0);
     if (!actual.isValid()) return;
     this.position = actual; this.changed(actual); this.pending?.(actual);
+    if (this.appliedLayoutRevision !== this.layoutRevision) this.scheduleLayout(0);
   }
   async capture(): Promise<EpubReadingPosition | undefined> { return this.closed ? undefined : this.position; }
   turnPage(next: boolean): void {
@@ -132,14 +139,20 @@ export class HarmonyReaderKitReader implements EpubReader {
   updateViewport(viewport: EpubViewport): void {
     const themeChanged = this.viewport.dark !== viewport.dark || this.viewport.foreground !== viewport.foreground || this.viewport.background !== viewport.background;
     this.viewport = viewport;
+    this.layoutRevision++;
+    this.scheduleLayout(themeChanged ? 0 : 120);
+  }
+  private scheduleLayout(delay: number): void {
     clearTimeout(this.resizeTimer);
-    if (this.closed || !this.initialized || !this.position) return;
+    if (this.closed || !this.initialized || !this.position || this.appliedLayoutRevision === this.layoutRevision) return;
     this.resizeTimer = setTimeout(() => {
       this.enqueue(async () => {
-        if (this.closed || !this.position) return;
-        const anchor = this.position; this.configure(); await this.play(anchor);
+        if (this.closed || !this.position || this.appliedLayoutRevision === this.layoutRevision) return;
+        const anchor = this.position;
+        this.configure(); this.appliedLayoutRevision = this.layoutRevision;
+        await this.play(anchor);
       }).catch(() => { if (!this.closed) this.onError('阅读布局调整失败，请重新打开。'); });
-    }, themeChanged ? 0 : 120);
+    }, delay);
   }
   close(): void {
     if (this.closed) return;

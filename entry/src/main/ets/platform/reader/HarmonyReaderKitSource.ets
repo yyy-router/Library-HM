@@ -80,7 +80,7 @@ export class HarmonyReaderKitDocument implements EpubDocument {
       if (!spine || !item.catalogName) continue;
       let domPos = '';
       try { if (item.href) domPos = parser.getDomPosByCatalogHref(item.href); } catch { continue; }
-      this.toc.push(new EpubTocItem(item.catalogName.slice(0, 512), spine.idRef, domPos, Math.max(0, Math.min(8, (item.catalogLevel ?? 1) - 1))));
+      this.toc.push(new EpubTocItem(item.catalogName.slice(0, 512), spine.idRef, domPos, Math.max(0, Math.min(8, item.catalogLevel ?? 0))));
     }
     const sizes = new Map<string, number>();
     for (const entry of entries) {

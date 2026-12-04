@@ -97,7 +97,8 @@ struct Index {
     if (version !== this.readerOpenVersion) return;
     if (!saved) {
       this.getUIContext().showAlertDialog({
-        title: '阅读进度尚未保存', message: '可以继续阅读并重试保存，或保留原有进度返回书架。',
+        title: this.epubVisible && this.epubViewModel.fontSaveFailed ? '阅读设置尚未保存' : '阅读进度尚未保存',
+        message: this.epubVisible && this.epubViewModel.fontSaveFailed ? '字号未能保存，可以继续阅读并重试保存，或保留原有记录和设置返回书架。' : '可以继续阅读并重试保存，或保留原有进度返回书架。',
         primaryButton: { value: '继续阅读', action: () => { this.readerClosing = false; } },
         secondaryButton: { value: '返回书架', action: () => this.finishCloseReader() },
         cancel: () => { this.readerClosing = false; }
@@ -240,7 +241,7 @@ struct Index {
         if (surface === this.epubViewModel.surfaceVersion) this.epubViewModel.attach(reader);
         else reader.close();
       }, onRelease: (reader: EpubReader) => this.epubViewModel.detach(reader),
-        onFailure: (message: string) => { if (surface === this.epubViewModel.surfaceVersion) this.epubViewModel.message = message; } })
+        onFailure: (message: string) => { if (surface === this.epubViewModel.surfaceVersion) this.epubViewModel.reportRenderFailure(message); } })
     }, (surface: number) => surface.toString())
   }
 

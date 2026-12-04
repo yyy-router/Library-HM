@@ -4,7 +4,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const ts = require('typescript');
-const { makeEpub } = require('./helpers/epub-fixtures.cjs');
+const { makeEpub, contents } = require('./helpers/epub-fixtures.cjs');
 global.Observed = target => target;
 const root = path.resolve('.local/ci/logic/dist');
 const load = file => require(path.join(root, file));
@@ -86,10 +86,15 @@ test('navigation waits for rendered position and does not save an uncommitted ch
   await f.model.flush(); assert.equal(f.model.chapterIndex, 1);
 });
 test('invalid/missing local EPUB never attaches a renderer or overwrites prior history', async () => {
-  const b = book(), repository = new MemoryBookshelfRepository([b]); let opened = 0;
+  const b = book(), repository = new MemoryBookshelfRepository([b]); let opened = 0, initialized = 0;
+  const saved = new ReadingRecord(b, 0.4, new EpubReadingPosition('OPS/text/second.xhtml', '/body/p80:0', 0.2).locator, 1234);
+  await repository.saveReadingRecord(saved);
   const model = new EpubReaderViewModel(repository, { verify: async () => false }, { open: async () => { opened++; throw new Error(); } });
   assert.equal(await model.open(b), false); assert.equal(opened, 0); assert.equal(model.invalidLocalFile, b.localFile);
-  assert.equal(await repository.getReadingRecord(b.id), undefined);
+  const rejected = driver(); rejected.initialize = async () => { initialized++; };
+  await model.attach(rejected);
+  assert.equal(initialized, 0); assert.equal(opened, 0); assert.equal(rejected.closed, true);
+  assert.deepEqual(await repository.getReadingRecord(b.id), saved);
 });
 test('a delayed publication from an old book is closed and cannot replace the active book', async () => {
   const a = book('a'), b = book('b'), repository = new MemoryBookshelfRepository([a, b]), first = gate(); let count = 0;
@@ -172,38 +177,49 @@ function kitFixture(options={}) {
   const Source=nativeModule('platform/reader/HarmonyReaderKitSource.ets',{'@kit.PerformanceAnalysisKit':{hilog:{info(){}}}});
   const parser={getBookInfo:()=>({bookTitle:'测试'}),getSpineList:()=>[
     {idRef:'',index:0,href:'text/one.xhtml',properties:''},{idRef:'',index:1,href:'text/two.xhtml',properties:''}],
-    getCatalogList:()=>[{catalogId:1,catalogName:'第一章',idRef:'one',href:'text/one.xhtml',catalogLevel:1},
-      {catalogId:2,catalogName:'子章节',idRef:'two',href:'text/two.xhtml#p20',catalogLevel:2}],
+    getCatalogList:()=>[{catalogId:1,catalogName:'第一章',idRef:'one',href:'text/one.xhtml',catalogLevel:0},
+      {catalogId:2,catalogName:'子章节',idRef:'two',href:'text/two.xhtml#p20',catalogLevel:1}],
     getDomPosByCatalogHref:href=>href.includes('#')?'/body/p20:0':''};
   const document=new Source.HarmonyReaderKitDocument(parser,()=>{cleanups++;});
-  const state={initializations:0,registered:0,calls:[],released:0,configs:[],listeners:new Map()};
+  const state={initializations:0,registered:0,calls:[],released:0,configs:[],listeners:new Map()},callWaiters=[];
   const controller={async init(){state.initializations++;await options.init?.promise;},registerBookParser(value){assert.equal(value,parser);state.registered++;},
     on(type,callback){state.listeners.set(type,callback);},off(type){state.listeners.delete(type);},
     setPageConfig(value){state.configs.push(value);},
-    startPlay(index,domPos){state.calls.push({index,domPos});if(options.syncThrow)throw new Error('synthetic');return options.request?.promise??Promise.resolve();},
+    startPlay(index,domPos){state.calls.push({index,domPos});for(const waiter of callWaiters)if(state.calls.length>=waiter.count)waiter.resolve();if(options.syncThrow)throw new Error('synthetic');return options.request?.promise??Promise.resolve();},
     flipPage(next){state.lastTurn=next;},releaseBook(){state.released++;}};
   const kit={readerCore:{PageState:{PAGE_WAITING:1,PAGE_LOADING:2,PAGE_ON_SHOW:3,OPEN_BOOK_FAIL:4}}};
   const Native=nativeModule('platform/reader/HarmonyReaderKitReader.ets',{'@kit.ReaderKit':kit,'./HarmonyReaderKitSource':Source});
   const viewport=Object.assign(new Native.EpubViewport(),{width:2200,height:1400,density:2,foreground:'#252a34',background:'#ffffff'});
-  const reader=new Native.HarmonyReaderKitReader(controller,{},viewport),changed=[];
+  const errors=[],errorReported=gate(),reader=new Native.HarmonyReaderKitReader(controller,{},viewport,message=>{errors.push(message);errorReported.resolve(message);}),changed=[];
   const emit=(index=0,domPos='/body/p1:0',offset=0.1,status=3)=>state.listeners.get('pageShow')?.({state:status,resourceIndex:index,startDomPos:domPos,pageOffset:offset});
-  return {reader,document,state,changed,emit,cleanups:()=>cleanups,viewport};
+  const waitForCall=count=>{if(state.calls.length>=count)return Promise.resolve();const signal=gate();callWaiters.push({count,resolve:signal.resolve});return signal.promise;};
+  return {reader,document,state,changed,emit,cleanups:()=>cleanups,viewport,errors,errorReported,waitForCall};
+}
+async function bounded(promise,label,timeout=2000) {
+  let timer;
+  try { return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(`Timed out waiting for ${label}`)),timeout);})]); }
+  finally {clearTimeout(timer);}
+}
+function nativeCall(f,count,operation,timeout=2000) {
+  const outcome=operation.then(()=>{throw new Error(`Native operation completed before call ${count}`);});
+  return bounded(Promise.race([f.waitForCall(count),outcome]),`native call ${count}`,timeout);
 }
 async function openedKit(options) {
   const f=kitFixture(options),opening=f.reader.open(f.document,new EpubReadingPosition('spine:0'),20,p=>f.changed.push(p));
-  while(!f.state.calls.length)await tick();f.emit();assert.equal((await opening).path,'spine:0');return f;
+  try {await nativeCall(f,1,opening);f.emit();assert.equal((await opening).path,'spine:0');return f;}
+  catch(error){f.reader.close();f.document.close();throw error;}
 }
 test('native Reader Kit does not accept loading notifications or SDK command completion as a rendered page',async()=>{
   const f=kitFixture(),opening=f.reader.open(f.document,new EpubReadingPosition('spine:0'),20,p=>f.changed.push(p));
-  while(!f.state.calls.length)await tick();let complete=false;opening.then(()=>{complete=true;});
+  await nativeCall(f,1,opening);let complete=false;opening.then(()=>{complete=true;},()=>{});
   f.emit(0,'/body/p1:0',0.1,2);await tick();assert.equal(complete,false);assert.equal(await f.reader.capture(),undefined);
   f.emit();assert.equal((await opening).domPos,'/body/p1:0');assert.equal(f.state.initializations,1);assert.equal(f.state.registered,1);
-  assert.equal(f.document.toc[1].domPos,'/body/p20:0');assert.equal(f.document.toc[1].depth,1);f.reader.close();f.document.close();await tick();
+  assert.equal(f.document.toc[1].domPos,'/body/p20:0');assert.deepEqual(Array.from(f.document.toc,item=>item.depth),[0,1]);f.reader.close();f.document.close();await tick();
 });
 test('native Reader Kit closes only after pending SDK work settles and then releases owned resources',async()=>{
   const pending=gate(),f=kitFixture({request:pending}),opening=f.reader.open(f.document,new EpubReadingPosition('spine:0'),20,()=>{});
   const outcome=assert.rejects(opening,{code:'EPUB_CLOSED'});
-  while(!f.state.calls.length)await tick();f.reader.close();f.document.close();await tick();
+  await nativeCall(f,1,opening);f.reader.close();f.document.close();await tick();
   assert.equal(f.state.released,0);assert.equal(f.cleanups(),0);pending.resolve();await outcome;await tick();await tick();
   assert.equal(f.state.released,1);assert.equal(f.cleanups(),1);f.emit(1);assert.equal(await f.reader.capture(),undefined);
 });
@@ -214,7 +230,7 @@ test('native Reader Kit synchronous navigation errors reject safely and retain t
 });
 test('native Reader Kit typography repaginates from the actual DOM anchor and honors current viewport and colors',async()=>{
   const f=await openedKit(),change=f.reader.setFontSize(24);
-  while(f.state.calls.length<2)await tick();assert.equal(f.state.calls.at(-1).domPos,'/body/p1:0');
+  await nativeCall(f,2,change);assert.equal(f.state.calls.at(-1).domPos,'/body/p1:0');
   assert.equal(f.state.configs.at(-1).fontSize,24);f.emit(0,'/body/p1:0',0.1);assert.equal((await change).domPos,'/body/p1:0');
   f.reader.turnPage(true);assert.equal(f.state.lastTurn,true);f.reader.close();f.document.close();await tick();
 });
@@ -329,4 +345,122 @@ test('CustomDialogController builders reference CustomDialog declarations, preve
       assert.match(declaration,new RegExp('@CustomDialog\\s+(?:export\\s+)?struct\\s+'+imported.name+'\\b'),`${match[1]} must be a CustomDialog`);checked++;
     }
   }}walk(base);assert.ok(checked>=5);
+});
+
+test('accepted EPUB locators round-trip at the encoded length boundary and reject oversized or malformed anchors',()=>{
+  const start='中'.repeat(5550),base=new EpubReadingPosition('spine:0',start);
+  const exact=new EpubReadingPosition('spine:0',start+'x'.repeat(EpubReadingPosition.MAX_LOCATOR_LENGTH-base.locator.length));
+  assert.equal(exact.locator.length,EpubReadingPosition.MAX_LOCATOR_LENGTH);assert.equal(exact.isValid(),true);
+  assert.equal(EpubReadingPosition.parse(exact.locator).locator,exact.locator);
+  const over=new EpubReadingPosition(exact.path,exact.domPos+'x');assert.ok(over.domPos.length<8192);
+  assert.equal(over.isValid(),false);assert.equal(EpubReadingPosition.parse(over.locator),undefined);
+  assert.equal(new EpubReadingPosition('spine:0','中'.repeat(6000)).isValid(),false);
+  assert.equal(new EpubReadingPosition('spine:0','\ud800').isValid(),false);
+  for(const anchor of ['ascii:0','字'.repeat(4000),'😀'.repeat(1000)]){
+    const position=new EpubReadingPosition('spine:0',anchor,0.42);assert.equal(position.isValid(),true);
+    assert.equal(EpubReadingPosition.parse(position.locator).locator,position.locator);
+  }
+});
+
+test('closing waits for an accepted font layout and its preference write before sealing the reader',async()=>{
+  const f=await reader(),layout=gate(),storage=gate(),sizes=[],save=f.settings.saveEpubFontSize.bind(f.settings);
+  const actual=new EpubReadingPosition('OPS/text/second.xhtml','/body/p44:2',0.3);
+  f.native.setFontSize=()=>layout.promise;f.settings.saveEpubFontSize=async size=>{sizes.push(size);await storage.promise;await save(size);};
+  const change=f.model.changeFontSize(22);let closed=false;
+  const closing=f.model.prepareToClose().then(value=>{closed=true;return value;});await tick();
+  assert.equal(closed,false);assert.deepEqual(sizes,[]);await f.model.changeFontSize(26);
+  f.native.position=actual;layout.resolve(actual);await tick();assert.equal(f.model.fontSize,22);assert.deepEqual(sizes,[22]);assert.equal(closed,false);
+  storage.resolve();await change;assert.equal(await closing,true);assert.equal(await f.settings.getEpubFontSize(),22);
+  assert.equal((await f.repository.getReadingRecord(f.b.id)).locator,actual.locator);
+  f.model.dispose();assert.equal(await f.model.open(f.b),true);await f.model.attach(driver());
+  assert.equal(f.model.fontSize,22);assert.equal(f.model.chapterIndex,1);f.model.dispose();
+});
+test('a failed font preference can be retried without another layout and close requires acknowledging the unsaved size',async()=>{
+  const f=await reader(),save=f.settings.saveEpubFontSize.bind(f.settings);let failed=true,layouts=0;
+  f.native.setFontSize=async()=>{layouts++;return f.native.position;};
+  f.settings.saveEpubFontSize=async size=>{if(failed)throw new Error('disk failure');await save(size);};
+  await f.model.changeFontSize(22);assert.equal(f.model.fontSize,22);assert.equal(f.model.fontSaveFailed,true);
+  assert.equal(await f.settings.getEpubFontSize(),20);assert.match(f.model.settingsMessage,/保存失败/);
+  assert.equal(await f.model.prepareToClose(),false);assert.equal(f.model.ready,true);assert.equal(f.model.saveFailed,false);
+  failed=false;await f.model.retryFontSave();assert.equal(layouts,1);assert.equal(await f.settings.getEpubFontSize(),22);
+  assert.equal(f.model.fontSaveFailed,false);assert.equal(f.model.settingsMessage,'');assert.equal(await f.model.prepareToClose(),true);f.model.dispose();
+});
+test('a late font preference failure cannot alter a newly opened book or its settings state',async()=>{
+  const f=await reader(),pending=gate();f.settings.saveEpubFontSize=()=>pending.promise;
+  const old=f.model.changeFontSize(22);await tick();assert.equal(f.model.fontSize,22);
+  const other=book('other');await f.repository.addBook(other);assert.equal(await f.model.open(other),true);await f.model.attach(driver());
+  pending.reject(new Error('old preference failure'));await old;
+  assert.equal(f.model.book.id,'other');assert.equal(f.model.ready,true);assert.equal(f.model.fontSaveFailed,false);
+  assert.equal(f.model.settingsMessage,'');assert.equal(f.model.settingsSaving,false);f.model.dispose();
+});
+test('layout recovery is available while ready and reopens from the accepted locator without erasing history',async()=>{
+  const f=await reader(),actual=new EpubReadingPosition('OPS/text/second.xhtml','/body/p44:2',0.3);
+  f.native.emit(actual);await f.model.flush();const saved=await f.repository.getReadingRecord(f.b.id),surface=f.model.surfaceVersion;
+  f.model.reportRenderFailure('阅读布局调整失败，请重新打开。');assert.equal(f.model.ready,true);assert.equal(f.model.renderFailed,true);
+  f.model.retry();assert.equal(f.model.ready,false);assert.equal(f.model.renderFailed,false);assert.equal(f.native.closed,true);
+  assert.equal(f.model.surfaceVersion,surface+1);assert.deepEqual(await f.repository.getReadingRecord(f.b.id),saved);
+  const next=driver();await f.model.attach(next);assert.equal(f.model.ready,true);assert.equal(next.position.locator,actual.locator);
+  assert.equal(f.model.renderFailed,false);assert.equal(f.model.message,'');f.model.dispose();
+});
+test('a successful native page clears a render error without hiding a concurrent progress save failure',async()=>{
+  const f=await reader();f.repository.saveReadingRecord=async()=>{throw new Error('write failure');};
+  const position=new EpubReadingPosition('OPS/text/second.xhtml','/body/p44:2',0.3);f.native.emit(position);await f.model.flush();
+  assert.equal(f.model.saveFailed,true);f.model.reportRenderFailure('layout failure');assert.equal(f.model.renderFailed,true);
+  f.native.emit(position);assert.equal(f.model.renderFailed,false);assert.equal(f.model.saveFailed,true);assert.match(f.model.message,/阅读进度保存失败/);f.model.dispose();
+});
+
+test('native page loading failures outside a pending play are reported and preserve the accepted position',async t=>{
+  const f=await openedKit();t.after(()=>{f.reader.close();f.document.close();});const before=await f.reader.capture();
+  f.reader.turnPage(true);f.emit(1,'/body/invalid:0',0,4);
+  assert.equal(f.errors.length,1);assert.match(f.errors[0],/排版失败/);assert.equal((await f.reader.capture()).locator,before.locator);
+  f.reader.close();f.emit(1,'/body/invalid:0',0,4);assert.equal(f.errors.length,1);
+});
+test('a pending native navigation still rejects its caller instead of reporting a duplicate global error',async t=>{
+  const f=await openedKit();t.after(()=>{f.reader.close();f.document.close();});const before=await f.reader.capture();
+  const moving=f.reader.goTo(new EpubReadingPosition('spine:1')),rejected=assert.rejects(moving,{code:'EPUB_RENDER'});
+  await nativeCall(f,2,moving);f.emit(1,'/body/invalid:0',0,4);await rejected;
+  assert.equal(f.errors.length,0);assert.equal((await f.reader.capture()).locator,before.locator);
+});
+test('viewport and theme updates during first-page loading apply once from the first accepted anchor',async t=>{
+  const f=kitFixture();t.after(()=>{f.reader.close();f.document.close();});
+  const opening=f.reader.open(f.document,new EpubReadingPosition('spine:0'),20,p=>f.changed.push(p));await nativeCall(f,1,opening);
+  f.reader.updateViewport({...f.viewport,width:1400,height:2200});
+  f.reader.updateViewport({...f.viewport,width:1400,height:2200,dark:true,foreground:'#dddddd',background:'#111111'});
+  assert.equal(f.state.configs.length,1);f.emit(0,'/body/p7:3',6);await opening;
+  await nativeCall(f,2,new Promise(()=>{}));const config=f.state.configs.at(-1);
+  assert.equal(config.viewPortWidth,1400);assert.equal(config.viewPortHeight,2200);assert.equal(config.nightMode,true);
+  assert.equal(config.fontColor,'#dddddd');assert.equal(f.state.calls.at(-1).domPos,'/body/p7:3');
+  f.emit(0,'/body/p7:3',4);await f.reader.work;await new Promise(resolve=>setTimeout(resolve,150));
+  assert.equal(f.state.calls.length,2);assert.equal(f.state.configs.length,2);assert.equal((await f.reader.capture()).domPos,'/body/p7:3');
+});
+test('viewport changes before initialization are used for the initial layout without a redundant replay',async t=>{
+  const init=gate(),f=kitFixture({init});t.after(()=>{f.reader.close();f.document.close();});
+  const opening=f.reader.open(f.document,new EpubReadingPosition('spine:0'),20,()=>{});
+  f.reader.updateViewport({...f.viewport,width:1200,height:2000,dark:true});init.resolve();await nativeCall(f,1,opening);
+  assert.equal(f.state.configs[0].viewPortWidth,1200);assert.equal(f.state.configs[0].nightMode,true);
+  f.emit();await opening;await new Promise(resolve=>setTimeout(resolve,150));assert.equal(f.state.calls.length,1);
+});
+test('viewport layout errors report recovery while keeping the document and last locator',async t=>{
+  const f=await openedKit();t.after(()=>{f.reader.close();f.document.close();});const before=await f.reader.capture();
+  f.reader.controller.setPageConfig=()=>{throw new Error('native layout failure');};
+  f.reader.updateViewport({...f.viewport,dark:true});await bounded(f.errorReported.promise,'layout failure');
+  assert.match(f.errors[0],/重新打开/);assert.equal((await f.reader.capture()).locator,before.locator);assert.equal(f.state.released,0);
+});
+test('native call waits surface early initialization and font failures and bound a missing signal',async t=>{
+  const init=gate(),f=kitFixture({init});t.after(()=>{f.reader.close();f.document.close();});
+  const opening=f.reader.open(f.document,new EpubReadingPosition('spine:0'),20,()=>{});
+  const rejected=assert.rejects(nativeCall(f,1,opening),{code:'EPUB_INIT'});init.reject(new Error('initialization failure'));await rejected;
+  const opened=await openedKit();t.after(()=>{opened.reader.close();opened.document.close();});
+  opened.reader.controller.setPageConfig=()=>{throw new Error('font layout failure');};const change=opened.reader.setFontSize(24);
+  await assert.rejects(nativeCall(opened,2,change),{code:'EPUB_LAYOUT'});
+  await assert.rejects(nativeCall(f,1,new Promise(()=>{}),10),/Timed out waiting for native call 1/);
+});
+test('generated EPUB 2 NCX declares the package identifier and required navigation metadata',()=>{
+  const files=contents(2),opf=files.get('OPS/package.opf'),ncx=files.get('OPS/toc.ncx');
+  const id=/<package[^>]*unique-identifier="([^"]+)"/.exec(opf)[1];
+  const identifier=new RegExp(`<dc:identifier id="${id}">([^<]+)</dc:identifier>`).exec(opf)[1];
+  assert.equal(/<meta name="dtb:uid" content="([^"]+)"/.exec(ncx)[1],identifier);
+  assert.match(ncx,/<head>.*<\/head><docTitle><text>[^<]+<\/text><\/docTitle><navMap>/);
+  for(const name of ['depth','totalPageCount','maxPageNumber'])assert.match(ncx,new RegExp(`<meta name="dtb:${name}" content="\\d+"`));
+  assert.equal((ncx.match(/<navPoint /g)||[]).length,4);assert.deepEqual(Array.from(ncx.matchAll(/playOrder="(\d+)"/g),match=>Number(match[1])),[1,2,3,4]);
 });

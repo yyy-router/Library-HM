@@ -16,6 +16,8 @@ export class EpubReaderViewModel {
   navigating: boolean = false;
   message: string = '';
   saveFailed: boolean = false;
+  renderFailed: boolean = false;
+  fontSaveFailed: boolean = false;
   settingsMessage: string = '';
   fontSize: number = 20;
   showPageButtons: boolean = false;
@@ -34,11 +36,13 @@ export class EpubReaderViewModel {
   private version: number = 0;
   private navigation: number = 0;
   private closing: boolean = false;
+  private closeRequested: boolean = false;
   private prepared: boolean = false;
   private savedLocator: string = '';
   private revision: number = 0;
   private readonly latestSaves: Map<string, number> = new Map<string, number>();
   private writes: Promise<void> = Promise.resolve();
+  private settingsWork: Promise<void> = Promise.resolve();
   private readonly repository: BookshelfRepository;
   private readonly files?: BookFileStore;
   private readonly source?: EpubSource;
@@ -51,7 +55,8 @@ export class EpubReaderViewModel {
   async open(book: Book): Promise<boolean> {
     this.dispose();
     const version = this.version;
-    this.book = book; this.closing = false; this.message = ''; this.saveFailed = false;
+    this.book = book; this.closing = false; this.closeRequested = false; this.message = ''; this.saveFailed = false;
+    this.renderFailed = false; this.fontSaveFailed = false;
     this.progress = 0; this.chapterIndex = 0; this.pageIndex = 0; this.chapterCount = 0; this.chapterTitle = ''; this.toc = [];
     this.position = undefined; this.savedLocator = ''; this.invalidLocalFile = undefined;
     this.settingsMessage = ''; this.fontSize = 20; this.showPageButtons = false; this.settingsSaving = false;
@@ -125,6 +130,10 @@ export class EpubReaderViewModel {
     if (!this.ready || this.closing || !position.isValid() || !this.document) return;
     const index = this.document.chapters.findIndex((chapter) => chapter.path === position.path);
     if (index < 0) return;
+    if (this.renderFailed) {
+      this.renderFailed = false;
+      this.message = this.saveFailed ? '阅读进度保存失败，请重试。已有记录已保留。' : '';
+    }
     this.position = position; this.chapterIndex = index; this.pageIndex = position.pageIndex;
     this.chapterTitle = this.document.chapters[index].title || this.document.title || this.book.title;
     const weights = this.document.chapters.map((chapter) => Number.isFinite(chapter.size) && chapter.size > 0 ? chapter.size : 1);
@@ -133,7 +142,7 @@ export class EpubReaderViewModel {
     this.saveProgress();
   }
   async navigate(path: string, domPos: string = ''): Promise<boolean> {
-    if (!this.ready || this.navigating || this.closing || this.settingsSaving || !this.document?.chapters.some((chapter) => chapter.path === path)) return false;
+    if (!this.ready || this.navigating || this.closing || this.closeRequested || this.settingsSaving || !this.document?.chapters.some((chapter) => chapter.path === path)) return false;
     const version = this.version, navigation = ++this.navigation;
     const restore = this.position;
     this.navigating = true;
@@ -164,7 +173,7 @@ export class EpubReaderViewModel {
   }
   goToToc(item: EpubTocItem): Promise<boolean> { return this.navigate(item.path, item.domPos); }
   turnPage(next: boolean): void {
-    if (!this.ready || this.closing || this.navigating || this.settingsSaving) return;
+    if (!this.ready || this.closing || this.closeRequested || this.navigating || this.settingsSaving) return;
     try { this.driver?.turnPage(next); }
     catch { this.message = '暂时无法翻页，请重试。'; }
   }
@@ -173,27 +182,51 @@ export class EpubReaderViewModel {
     const index = this.chapterIndex + direction;
     if ((direction === 1 || direction === -1) && this.document && index >= 0 && index < this.chapterCount) this.navigate(this.document.chapters[index].path);
   }
-  async changeFontSize(size: number): Promise<void> {
-    if (!this.ready || this.closing || this.navigating || this.settingsSaving || !Number.isInteger(size) || size < 16 || size > 32) return;
+  changeFontSize(size: number): Promise<void> {
+    if (!this.ready || this.closing || this.closeRequested || this.navigating || this.settingsSaving || !Number.isInteger(size) || size < 16 || size > 32) return Promise.resolve();
     const version = this.version;
-    this.settingsSaving = true; this.settingsMessage = '';
+    return this.startSettings(() => this.applyFontSize(size, version));
+  }
+  private async applyFontSize(size: number, version: number): Promise<void> {
     try {
       const position = await this.driver!.setFontSize(size);
       if (version !== this.version || this.closing) return;
+      if (!position) throw new AppError('EPUB_LAYOUT', '字号调整尚未完成，请重试。');
       this.fontSize = size;
-      if (position) this.accept(position);
-      await this.settings?.saveEpubFontSize?.(size);
-    } catch { if (version === this.version) this.settingsMessage = '字号调整或保存失败，请重试。'; }
-    finally { if (version === this.version) this.settingsSaving = false; }
+      this.accept(position);
+      await this.persistFontSize(size, version);
+    } catch { if (version === this.version) this.settingsMessage = '字号调整失败，请重试。'; }
   }
-  async changePageButtons(visible: boolean): Promise<void> {
-    if (!this.ready || this.closing || this.navigating || this.settingsSaving || visible === this.showPageButtons) return;
+  retryFontSave(): Promise<void> {
+    if (!this.ready || this.closing || this.closeRequested || this.navigating || this.settingsSaving || !this.fontSaveFailed) return Promise.resolve();
+    const version = this.version, size = this.fontSize;
+    return this.startSettings(() => this.persistFontSize(size, version));
+  }
+  private async persistFontSize(size: number, version: number): Promise<void> {
+    try {
+      await this.settings?.saveEpubFontSize?.(size);
+      if (version === this.version) { this.fontSaveFailed = false; this.settingsMessage = ''; }
+    } catch {
+      if (version === this.version) { this.fontSaveFailed = true; this.settingsMessage = '字号已调整，但保存失败，请重试保存。'; }
+    }
+  }
+  private startSettings(operation: () => Promise<void>): Promise<void> {
+    const version = this.version;
+    this.settingsSaving = true; this.settingsMessage = '';
+    const task = operation().finally(() => { if (version === this.version) this.settingsSaving = false; });
+    this.settingsWork = task;
+    return task;
+  }
+  changePageButtons(visible: boolean): Promise<void> {
+    if (!this.ready || this.closing || this.closeRequested || this.navigating || this.settingsSaving || visible === this.showPageButtons) return Promise.resolve();
     const version = this.version, previous = this.showPageButtons;
-    this.showPageButtons = visible; this.settingsSaving = true; this.settingsMessage = '';
-    try { await this.settings?.saveEpubPageButtons?.(visible); }
-    catch {
-      if (version === this.version) { this.showPageButtons = previous; this.settingsMessage = '翻页按钮设置保存失败，请重试。'; }
-    } finally { if (version === this.version) this.settingsSaving = false; }
+    this.showPageButtons = visible;
+    return this.startSettings(async () => {
+      try { await this.settings?.saveEpubPageButtons?.(visible); }
+      catch {
+        if (version === this.version) { this.showPageButtons = previous; this.settingsMessage = '翻页按钮设置保存失败，请重试。'; }
+      }
+    });
   }
   async saveProgress(): Promise<void> {
     if (!this.ready || !this.position?.isValid()) return this.writes;
@@ -220,6 +253,9 @@ export class EpubReaderViewModel {
   prepareToClose(): Promise<boolean> { return this.flushProgress(true); }
   private async flushProgress(close: boolean): Promise<boolean> {
     const version = this.version, driver = this.driver;
+    if (close) this.closeRequested = true;
+    await this.settingsWork;
+    if (version !== this.version) return false;
     let captureFailed = false;
     if (this.ready && driver) {
       try {
@@ -233,13 +269,21 @@ export class EpubReaderViewModel {
     let pending: Promise<void>;
     do { pending = this.writes; await pending; if (version !== this.version) return false; } while (pending !== this.writes);
     if (captureFailed) { this.saveFailed = true; this.message = '无法读取当前阅读位置，请重试保存。'; }
-    if (close && !this.saveFailed) this.closing = true;
-    return !this.saveFailed;
+    const saved = !this.saveFailed && (!close || !this.fontSaveFailed);
+    if (close) { this.closing = saved; this.closeRequested = false; }
+    return saved;
+  }
+  reportRenderFailure(message: string): void {
+    if (!this.prepared || this.closing) return;
+    this.renderFailed = true; this.message = message;
   }
   retry(): void {
-    if (this.ready || this.busy || !this.prepared) return;
-    this.driver?.close(); this.driver = undefined; this.message = ''; this.surfaceVersion++;
+    if ((this.ready && !this.renderFailed) || this.busy || !this.prepared || this.closing || this.closeRequested || this.settingsSaving || this.navigating) return;
+    this.ready = false; this.renderFailed = false;
+    this.driver?.close(); this.driver = undefined;
+    this.message = this.saveFailed ? '阅读进度保存失败，请重试。已有记录已保留。' : '';
     this.document?.close(); this.document = undefined;
+    this.surfaceVersion++;
   }
   detach(driver: EpubReader): void { if (driver === this.driver) this.dispose(); }
   dispose(): void {

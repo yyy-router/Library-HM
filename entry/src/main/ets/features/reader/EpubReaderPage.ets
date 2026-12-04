@@ -54,6 +54,7 @@ export struct EpubReaderPage {
           Row({ space: 12 }) {
             Text(this.viewModel.message).fontSize(12).fontColor(ReaderTheme.DANGER).layoutWeight(1)
             if (this.viewModel.saveFailed) this.action('重试保存', () => true, () => { this.viewModel.flush(); })
+            if (this.viewModel.renderFailed) this.action('重新打开', () => !this.viewModel.navigating && !this.viewModel.settingsSaving, () => this.viewModel.retry())
           }.width('100%')
         }
         Row({ space: 12 }) {
