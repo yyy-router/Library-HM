@@ -10,6 +10,7 @@ const root = path.resolve('.local/ci/logic/dist');
 const load = file => require(path.join(root, file));
 const { EpubChapter, EpubTocItem } = load('domain/service/EpubReader.js');
 const { EpubReadingPosition } = load('domain/model/EpubReadingPosition.js');
+const { ReaderKitProgressIndex } = load('data/local/ReaderKitProgressIndex.js');
 const { Book, BookFormat } = load('domain/model/Book.js');
 const { LocalBookFile } = load('domain/model/LocalBookFile.js');
 const { ReadingRecord } = load('domain/model/ReadingRecord.js');
@@ -179,10 +180,10 @@ function kitFixture(options={}) {
     {idRef:'',index:0,href:'text/one.xhtml',properties:''},{idRef:'',index:1,href:'text/two.xhtml',properties:''}],
     getCatalogList:()=>[{catalogId:1,catalogName:'第一章',idRef:'one',href:'text/one.xhtml',catalogLevel:0},
       {catalogId:2,catalogName:'子章节',idRef:'two',href:'text/two.xhtml#p20',catalogLevel:1}],
-    getDomPosByCatalogHref:href=>href.includes('#')?'/body/p20:0':''};
+    getDomPosByCatalogHref:href=>href.includes('#')?'/body/p20:0':'',getSpineItemContent:async()=>options.content??'<html><body><p>Content</p></body></html>'};
   const document=new Source.HarmonyReaderKitDocument(parser,()=>{cleanups++;});
   const state={initializations:0,registered:0,calls:[],released:0,configs:[],listeners:new Map()},callWaiters=[];
-  const controller={async init(){state.initializations++;await options.init?.promise;},registerBookParser(value){assert.equal(value,parser);state.registered++;},
+  const controller={async init(){state.initializations++;await options.init?.promise;},registerBookParser(value){assert.equal(value,document.parser);state.registered++;},
     on(type,callback){state.listeners.set(type,callback);},off(type){state.listeners.delete(type);},
     setPageConfig(value){state.configs.push(value);},
     startPlay(index,domPos){state.calls.push({index,domPos});for(const waiter of callWaiters)if(state.calls.length>=waiter.count)waiter.resolve();if(options.syncThrow)throw new Error('synthetic');return options.request?.promise??Promise.resolve();},
@@ -191,7 +192,7 @@ function kitFixture(options={}) {
   const Native=nativeModule('platform/reader/HarmonyReaderKitReader.ets',{'@kit.ReaderKit':kit,'./HarmonyReaderKitSource':Source});
   const viewport=Object.assign(new Native.EpubViewport(),{width:2200,height:1400,density:2,foreground:'#252a34',background:'#ffffff'});
   const errors=[],errorReported=gate(),reader=new Native.HarmonyReaderKitReader(controller,{},viewport,message=>{errors.push(message);errorReported.resolve(message);}),changed=[];
-  const emit=(index=0,domPos='/body/p1:0',offset=0.1,status=3)=>state.listeners.get('pageShow')?.({state:status,resourceIndex:index,startDomPos:domPos,pageOffset:offset});
+  const emit=(index=0,domPos='/body/p1:0',offset=0.1,status=3,endDomPos='')=>state.listeners.get('pageShow')?.({state:status,resourceIndex:index,startDomPos:domPos,endDomPos,pageOffset:offset});
   const waitForCall=count=>{if(state.calls.length>=count)return Promise.resolve();const signal=gate();callWaiters.push({count,resolve:signal.resolve});return signal.promise;};
   return {reader,document,state,changed,emit,cleanups:()=>cleanups,viewport,errors,errorReported,waitForCall};
 }
@@ -463,4 +464,62 @@ test('generated EPUB 2 NCX declares the package identifier and required navigati
   assert.match(ncx,/<head>.*<\/head><docTitle><text>[^<]+<\/text><\/docTitle><navMap>/);
   for(const name of ['depth','totalPageCount','maxPageNumber'])assert.match(ncx,new RegExp(`<meta name="dtb:${name}" content="\\d+"`));
   assert.equal((ncx.match(/<navPoint /g)||[]).length,4);assert.deepEqual(Array.from(ncx.matchAll(/playOrder="(\d+)"/g),match=>Number(match[1])),[1,2,3,4]);
+});
+const html=body=>'<html><head><title>Ignored metadata</title></head><body>'+body+'</body></html>';
+test('EPUB progress advances through displayed content and reaches one only at its final character',()=>{
+ const index=ReaderKitProgressIndex.create(html('<h1>Title</h1><p>1234567890</p>'));
+ assert.equal(index.fraction('0=0#4;@;0'),1/3);
+ assert.equal(index.fraction('1=0#3;@;0'),9/15);
+ assert.ok(index.fraction('1=0#8;@;0')<1);assert.equal(index.fraction('1=0#9;@;0'),1);
+});
+test('a single long final paragraph is not complete merely because its DOM node or final spine is visible',()=>{
+ const index=ReaderKitProgressIndex.create(html('<p>'+'x'.repeat(5000)+'</p>'));
+ assert.equal(index.fraction('0=0#999;@;0'),0.2);assert.equal(index.fraction('0=0#4999;@;0'),1);
+});
+test('progress counts nested text, links, XML entities and UTF-16 offsets without retaining the book text',()=>{
+ const index=ReaderKitProgressIndex.create(html('<p><a id="note"></a>A&amp;中&#x1f600;</p>'));
+ assert.equal(index.fraction('0=1#1;@;0'),2/5);assert.equal(index.fraction('0=1#4;@;0'),1);
+ assert.equal(index.fraction('0=1#6;@;0'),undefined);
+});
+test('image-only resources are completed when their atomic content is displayed',()=>{
+ const index=ReaderKitProgressIndex.create(html('<div><img src="cover.jpg" /></div>'));
+ assert.equal(index.fraction('0=0#0;@;0'),1);assert.equal(index.fraction('0=0#1;@;0'),undefined);
+});
+test('malformed, unsupported or oversized content and unknown native anchors cannot manufacture completion',()=>{
+ for(const value of ['plain text',html('<p>unclosed'),html('<p>&unknown;</p>'),html('<p>x</p>').repeat(400000)])assert.equal(ReaderKitProgressIndex.create(value),undefined);
+ const index=ReaderKitProgressIndex.create(html('<p>text</p>'));
+ for(const anchor of ['',undefined,'/body/p1:4','99=0#0;@;0','0=0#9007199254740993;@;0','0=0#3;@;future'])assert.equal(index.fraction(anchor),undefined);
+});
+test('hidden inline content and trailing whitespace do not prevent completion of actual text',()=>{
+ const index=ReaderKitProgressIndex.create(html('\n <p>text</p>\n<div hidden="hidden">not rendered</div>\n'));
+ assert.equal(index.fraction('1=0#3;@;0'),1);
+ const visible=ReaderKitProgressIndex.create(html('<p>text</p><p data-hidden="false" title="some hidden value">still visible</p>'));
+ assert.ok(visible.fraction('0=0#3;@;0')<1);assert.equal(visible.fraction('1=0#12;@;0'),1);
+});
+test('DOM sibling indexes include formatting whitespace, matching a long final notes resource',()=>{
+ const body='\n<h1>Notes</h1>\n'+Array.from({length:42},(_,i)=>'<p><a>'+i+'</a>'+'x'.repeat(37)+'</p>\n').join('');
+ const index=ReaderKitProgressIndex.create(html(body));assert.ok(index.fraction('3=1#20;@;0')>0);
+ assert.ok(index.fraction('83=1#36;@;0')<1);assert.equal(index.fraction('85=1#36;@;0'),1);
+});
+test('native displayed end anchors update progress and completion restores the actually displayed final character',async()=>{
+ const f=kitFixture({content:html('<p>abcdefghij</p>')});await f.document.parser.getSpineItemContent(1);
+ const opening=f.reader.open(f.document,new EpubReadingPosition('spine:1'),20,p=>f.changed.push(p));
+ await nativeCall(f,1,opening);f.emit(1,'0=0#0;@;0',0,2,'0=0#9;@;0');await tick();assert.equal(await f.reader.capture(),undefined);
+ f.emit(1,'0=0#0;@;0',0,3,'0=0#3;@;0');assert.equal((await opening).fraction,0.4);
+ f.emit(1,'0=0#4;@;0',1,3,'0=0#9;@;0');const last=await f.reader.capture();assert.equal(last.fraction,1);assert.equal(last.domPos,'0=0#9;@;0');
+ f.emit(1,'0=0#0;@;0',0,3,'0=0#3;@;0');assert.equal((await f.reader.capture()).fraction,0.4);
+ f.reader.close();f.document.close();await tick();
+});
+test('finished EPUB progress is persisted, restored and moves back when an earlier page is displayed',async()=>{
+ const f=await reader(),path=f.native.document.chapters.at(-1).path;
+ f.native.emit(new EpubReadingPosition(path,'last-page-anchor',1,4));assert.equal(f.model.progress,1);assert.equal(await f.model.prepareToClose(),true);
+ assert.equal((await f.repository.getReadingRecord(f.b.id)).progress,1);f.model.dispose();await f.model.open(f.b);const reopened=driver();await f.model.attach(reopened);
+ assert.equal(f.model.progress,1);reopened.emit(new EpubReadingPosition(path,'earlier-page-anchor',0.5,2));await f.model.flush();
+ assert.ok(f.model.progress<1);assert.ok((await f.repository.getReadingRecord(f.b.id)).progress<1);f.model.dispose();
+});
+test('a corrected completion percentage is saved even when its rounded locator already matches the old record',async()=>{
+ const f=await reader(),path=f.native.document.chapters.at(-1).path;
+ const near=new EpubReadingPosition(path,'same-anchor',0.9999999,2),last=new EpubReadingPosition(path,'same-anchor',1,2);
+ assert.equal(near.locator,last.locator);f.native.emit(near);await f.model.flush();assert.ok((await f.repository.getReadingRecord(f.b.id)).progress<1);
+ f.native.emit(last);await f.model.flush();assert.equal((await f.repository.getReadingRecord(f.b.id)).progress,1);f.model.dispose();
 });
