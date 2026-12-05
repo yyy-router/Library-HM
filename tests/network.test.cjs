@@ -385,11 +385,12 @@ test('missing/invalid credentials, HTTP auth failure and business failure never 
   assert.equal(await vault.read(), undefined);
 });
 
-test('sessions are origin-bound and logout wins over a pending credential save', async () => {
+test('sessions isolate distinct sources without erasing their vault, and logout wins over a pending credential save', async () => {
   const vault = new MemorySessionVault();
   await new EapiSessionStore(vault, origin).set('42', 'synthetic-key', new AccountSession('42', 'Reader'));
   const other = new EapiSessionStore(vault, 'https://other.example.invalid');
-  await other.restore(); assert.equal(other.display, undefined); assert.equal(await vault.read(), undefined);
+  const saved = await vault.read();
+  await other.restore(); assert.equal(other.display, undefined); assert.equal(await vault.read(), saved);
   let finish;
   const slow = { read: async () => undefined, write: () => new Promise(resolve => { finish = resolve; }), clear: () => vault.clear() };
   const sessions = new EapiSessionStore(slow, origin);

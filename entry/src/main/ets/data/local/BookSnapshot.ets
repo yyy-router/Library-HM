@@ -4,7 +4,7 @@ import { LocalBookFile } from '../../domain/model/LocalBookFile';
 import { RemoteBookSource } from '../../domain/model/RemoteBookSource';
 
 interface FileSnapshot { uri: string; size: number; format?: string; }
-interface SourceSnapshot { origin: string; id: string; hash: string; coverUrl: string; extension: string; }
+interface SourceSnapshot { sourceId?: string; origin: string; id: string; hash: string; coverUrl: string; extension: string; }
 
 // 明确列出允许落盘的公开书目字段，不序列化整个运行时对象。
 export class BookSnapshot {
@@ -29,7 +29,7 @@ export class BookSnapshot {
     this.coverAsset = book.coverAsset; this.coverAspectRatio = book.coverAspectRatio;
     this.coverBackground = book.coverBackground;
     if (book.localFile) this.localFile = { uri: book.localFile.uri, size: book.localFile.size, format: book.localFile.format };
-    if (book.source) this.source = { origin: book.source.origin, id: book.source.id, hash: book.source.hash,
+    if (book.source) this.source = { sourceId: book.source.sourceId, origin: book.source.origin, id: book.source.id, hash: book.source.hash,
       coverUrl: book.source.coverUrl, extension: book.source.extension };
   }
 
@@ -78,8 +78,10 @@ export class BookSnapshot {
       if (value.source) {
         const item = value.source;
         if (typeof item.origin !== 'string' || typeof item.id !== 'string' || typeof item.hash !== 'string' ||
-          typeof item.coverUrl !== 'string' || typeof item.extension !== 'string') throw new Error('Invalid source');
-        source = new RemoteBookSource(item.origin, item.id, item.hash, item.coverUrl, item.extension);
+          typeof item.coverUrl !== 'string' || typeof item.extension !== 'string' ||
+          (item.sourceId !== undefined && (typeof item.sourceId !== 'string' || !item.sourceId))) throw new Error('Invalid source');
+        source = new RemoteBookSource(item.origin, item.id, item.hash, item.coverUrl, item.extension, item.sourceId);
+        if (!source.sameSource(source)) throw new Error('Invalid source identity');
       }
       return new Book(value.id, value.title, value.author, value.format, value.description, value.localUri,
         value.isDemo, value.coverAsset, value.coverAspectRatio, value.coverBackground, file, source);

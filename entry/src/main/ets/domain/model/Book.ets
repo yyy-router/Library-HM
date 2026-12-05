@@ -1,5 +1,6 @@
 import { LocalBookFile } from './LocalBookFile';
 import { RemoteBookSource } from './RemoteBookSource';
+import { BookSourceIdentity } from './BookSourceIdentity';
 
 export enum BookFormat {
   EPUB = 'EPUB',
@@ -47,12 +48,17 @@ export class Book {
   get formatLabel(): string { return this.source?.extension || (this.format === BookFormat.Unknown ? '' : this.format); }
 
   // 同一上游书目在热门、搜索中可能缺少或补齐 hash，仍属于同一份收藏。
-  get collectionKey(): string { return this.source?.id ? `remote:${this.source.id}` : this.id; }
+  get collectionKey(): string {
+    if (!this.source?.id) return this.id;
+    // 保留现有 Z-Library 的数据库去重键，兼容旧收藏，不重写 ID、rowid 或历史。
+    return this.source.sourceId === BookSourceIdentity.ZLIBRARY ? `remote:${this.source.id}` :
+      `remote:${encodeURIComponent(this.source.sourceId)}:${this.source.id}`;
+  }
 
   fillMissingMetadata(incoming: Book): Book {
     const source = this.source;
     const candidate = incoming.source;
-    if (!source || !candidate || this.collectionKey !== incoming.collectionKey || source.origin !== candidate.origin) return this;
+    if (!source || !candidate || this.collectionKey !== incoming.collectionKey || !source.sameSource(candidate)) return this;
     const hash = source.hash || candidate.hash;
     const extension = source.extension || candidate.extension;
     const coverUrl = source.coverUrl || candidate.coverUrl;
@@ -63,7 +69,7 @@ export class Book {
       author === this.author && description === this.description && format === this.format) return this;
     return new Book(this.id, this.title, author, format, description, this.localUri, this.isDemo,
       this.coverAsset, this.coverAspectRatio, this.coverBackground, this.localFile,
-      new RemoteBookSource(source.origin, source.id, hash, coverUrl, extension));
+      new RemoteBookSource(source.origin, source.id, hash, coverUrl, extension, source.sourceId));
   }
 
   asBookmark(): Book {

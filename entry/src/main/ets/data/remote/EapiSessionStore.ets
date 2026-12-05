@@ -2,8 +2,9 @@ import { AppError } from '../../core/error/AppError';
 import { AccountSession } from '../../domain/model/AccountSession';
 import { HttpHeaders } from '../../core/network/HttpTypes';
 import { SessionVault } from '../../core/security/SessionVault';
+import { BookSourceIdentity } from '../../domain/model/BookSourceIdentity';
 
-interface SavedSession { origin: string; id: string; key: string; }
+interface SavedSession { version?: number; sourceId?: string; origin?: string; id: string; key: string; }
 
 // Only service-issued credentials are retained. Passwords and request bodies are never saved.
 export class EapiSessionStore {
@@ -15,9 +16,12 @@ export class EapiSessionStore {
   private restored: boolean = false;
   private pending: Promise<void> = Promise.resolve();
   private readonly vault: SessionVault;
-  private readonly origin: string;
+  private readonly sourceId: string;
 
-  constructor(vault: SessionVault, origin: string) { this.vault = vault; this.origin = origin; }
+  constructor(vault: SessionVault, identity: string) {
+    this.vault = vault;
+    this.sourceId = identity.startsWith('https://') ? BookSourceIdentity.forOrigin(identity) : identity;
+  }
 
   get version(): number { return this.revision; }
   get display(): AccountSession | undefined { return this.account; }
@@ -29,14 +33,26 @@ export class EapiSessionStore {
     const operation = this.operationVersion;
     const value = await this.vault.read();
     if (operation !== this.operationVersion || this.restored) return;
-    this.restored = true;
-    if (!value) return;
+    if (!value) { this.restored = true; return; }
     let saved: SavedSession;
     try { saved = JSON.parse(value) as SavedSession; } catch { await this.clear(); return; }
-    if (!saved || saved.origin !== this.origin || typeof saved.id !== 'string' || !/^\d+$/.test(saved.id) || /^0+$/.test(saved.id) ||
+    if (saved && saved.version !== undefined && saved.version !== 2) throw new AppError('SESSION_STORAGE', '登录数据版本暂不支持，原有数据已保留。');
+    if (!saved || typeof saved.id !== 'string' || !/^\d+$/.test(saved.id) || /^0+$/.test(saved.id) ||
       typeof saved.key !== 'string' || !saved.key || /[\r\n]/.test(saved.key)) {
       await this.clear(); return;
     }
+    const identity = typeof saved.sourceId === 'string' && saved.sourceId ? saved.sourceId :
+      typeof saved.origin === 'string' ? BookSourceIdentity.forOrigin(saved.origin) : '';
+    if (!identity) { await this.clear(); return; }
+    if (identity !== this.sourceId) { this.restored = true; return; }
+    if (saved.version !== 2 || !saved.sourceId) {
+      const migrated: SavedSession = { version: 2, sourceId: this.sourceId, id: saved.id, key: saved.key };
+      await this.enqueue(async () => {
+        if (operation === this.operationVersion && !this.restored) await this.vault.write(JSON.stringify(migrated));
+      });
+      if (operation !== this.operationVersion || this.restored) return;
+    }
+    this.restored = true;
     this.userId = saved.id; this.userKey = saved.key;
     this.account = new AccountSession(saved.id, '读者');
   }
@@ -44,7 +60,7 @@ export class EapiSessionStore {
   async set(id: string, key: string, account: AccountSession): Promise<void> {
     if (!id || !key || /[\r\n]/.test(key)) throw new AppError('INVALID_SESSION', '会话数据无效。');
     const operation = ++this.operationVersion;
-    const saved: SavedSession = { origin: this.origin, id: id, key: key };
+    const saved: SavedSession = { version: 2, sourceId: this.sourceId, id: id, key: key };
     await this.enqueue(() => this.vault.write(JSON.stringify(saved)));
     if (operation !== this.operationVersion) throw new AppError('REQUEST_SUPERSEDED', '会话已改变，请重新登录。');
     // 请求版本随可用凭据一起发布，不能让旧凭据携带新版本号。

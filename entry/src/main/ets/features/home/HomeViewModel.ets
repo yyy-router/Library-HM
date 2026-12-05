@@ -186,7 +186,7 @@ export class HomeViewModel {
   }
 
   private uniqueResults(existing: Book[], incoming: Book[]): Book[] {
-    const key = (book: Book): string => book.source?.id ? `${book.source.origin}:${book.source.id}` : book.id;
+    const key = (book: Book): string => book.collectionKey;
     const seen = new Set(existing.map((book: Book) => key(book)));
     const books = existing.slice();
     for (const book of incoming) {
