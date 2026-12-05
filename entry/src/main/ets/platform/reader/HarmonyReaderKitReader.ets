@@ -119,7 +119,10 @@ export class HarmonyReaderKitReader implements EpubReader {
     if (this.pending && spine.idRef !== this.expected) return;
     const offset = data.pageOffset;
     // pageOffset 是本节页序号，不能当成 0–1 比例；DOM 锚点才用于恢复。
-    const actual = new EpubReadingPosition(spine.idRef, data.startDomPos, 0,
+    const fraction = this.document?.chapterFraction(spine.index, data.endDomPos) ?? 0;
+    // 章节读完后恢复到已展示的最后字符，避免页首重排对齐到前一页而回退进度。
+    const anchor = fraction === 1 ? data.endDomPos : data.startDomPos;
+    const actual = new EpubReadingPosition(spine.idRef, anchor, fraction,
       Number.isSafeInteger(offset) && offset >= 0 ? offset : 0);
     if (!actual.isValid()) return;
     this.position = actual; this.changed(actual); this.pending?.(actual);

@@ -133,10 +133,10 @@ npm run ci
 
 | 命令或阶段 | 结果 |
 | --- | --- |
-| `npm run ci` | PR #34 评审修复：工程、资源、分层、文件及工作流检查通过；60 个纯逻辑源文件类型检查通过；369 项测试全部通过 |
-| `scripts/run-harmony.local.ps1 -Task Lint` | 使用根目录源码执行官方 Code Linter，PR #34 评审修复为 0 个 error、3 个既有 warn |
+| `npm run ci` | PR #35 合入 main 后：工程、资源、分层、文件及工作流检查通过；61 个纯逻辑源文件类型检查通过；379 项测试全部通过 |
+| 官方 Code Linter | PR #35 整合源码完整扫描为 0 个 error、3 个既有 warn；worktree 使用等价的本地绝对路径配置，避免被 `.local` 忽略规则跳过 |
 | `.local/ci/run-local-signing.mjs`（已忽略） | 使用本地已安装依赖运行 Hvigor 原生编译与签名，`BUILD SUCCESSFUL`；本轮未执行 clean 或重新安装依赖 |
-| 原生 HAP | PR #34 评审修复生成未签名 HAP 2,586,894 字节与调试签名 HAP 2,635,767 字节，位于 `entry/build/default/outputs/default/`；未安装本轮新包 |
+| 原生 HAP | PR #35 整合后在其 worktree 生成未签名 HAP 2,607,398 字节与调试签名 HAP 2,657,166 字节，位于 `entry/build/default/outputs/default/`；未安装本轮整合包 |
 | 此前平板真机横屏 | `9a7ea85` 阶段的 2800×1840 截图与 UI 树复核个人推荐、20 条“机器学习”搜索结果、真实封面和滚动；卡片原始边界未跨出所属列。本次评审修复未重新安装到设备 |
 | Issue #15 胶囊导航 | 已安装调试包并在横屏首页截图：胶囊 412×131px，边界 `[1194,1626][1606,1757]`，在 2800px 宽的屏幕中居中；首页内容区下沿由此前的 1556px 延伸至 1738px。设备随后锁屏，书架切换与列表末尾仍待解锁后检查 |
 | Issue #17 书籍详情 | 本地回归、官方 Lint、ArkTS/ArkUI 编译及调试签名通过。桌面匿名请求热门和详情均为 HTTP 200，生产仓库解析出 1603 字简介及出版信息。已安装到平板，2800×1840 横屏连续截图确认原列表、纯 loading、完整详情的顺序，系统返回后首页与胶囊恢复；未下载图书文件 |
@@ -166,6 +166,14 @@ Issue #19 的 `tests/bookshelf.test.cjs` 使用 Node.js 自带 SQLite，在被�
 
 产物、数据库及其日志文件保持忽略，不纳入 Git。设备验收需检查：收藏后强制结束并重启应用仍保留书架；三个首页列表均显示已收藏且不能重复点击；详情收藏后返回首页更新而不跳动列表；退出账户保留本地收藏；分别检查横竖屏和亮暗主题。文件选择导入与真实文档阅读尚未实现。
 
+### PR #35 合入 main 与冲突处理
+
+2026-12-05，在 `fix/epub-reading-progress` 合入最新 `main`（`1792b72`，已包含 PR #34 的 API 池及评审修复）。两个分支都从 `a4ff3a0` 分出，各自修改了当前阶段与验证记录，因此只有 `AGENTS.md` 和 `docs/ci.md` 出现文本冲突。处理时保留双方规则与历史验证章节，更新统一的当前状态；README 自动整合 API 池和 EPUB 两部分说明。
+
+已核对 5 个 EPUB 源码/测试文件与原功能提交完全一致，19 个引入的 main 源码/测试/配置文件与 `origin/main` 一致；业务实现没有在冲突处理中被改写。整合版本执行 `npm run ci`，379 项测试、61 个逻辑源文件检查通过；官方 Lint 完整扫描为 0 错误、3 条既有警告，原生编译和本地调试签名通过。日志位于该 worktree 被忽略的 `.local/ci/pr35-main-sync-ci.log`、`pr35-main-sync-native-lint.log`、`pr35-main-sync-native-build.log`，有效 Lint 报告为 `.local/ci/reports/pr35-main-sync-codelinter.json`。
+
+根工作区保持在干净的 `main`，所有整合操作都位于 `.local/worktrees/epub-progress`。本轮未新增真机验证、下载或删除书籍，不沿用旧包证明整合后的设备表现。PR #35 原提审 `dbceb95` 的远端门禁记录保留，本次同步提交仍需重新执行远端双门禁。
+
 ### PR #34 评审修复
 
 2026-12-05，在 `feat/api-pool` 修复两条有效评审，仍属于 [Issue #32](https://github.com/yyy-router/Library-HM/issues/32)：
@@ -193,6 +201,22 @@ Issue #19 的 `tests/bookshelf.test.cjs` 使用 Node.js 自带 SQLite，在被�
 电脑匿名联调使用当前代理和实际生产仓库：以 `z-lib.gd` 为首选时约 10 秒连接超时，随后切到 `z-lib.by`，返回 100 本热门；再次读取仍复用该节点，详情 HTTP 200 且完成映射。没有携带账户、读取 ASSET、申请链接、下载图书或修改用户书架。此结果不代表这些地址在平板直连网络可用；真实账户跨镜像互通、原生 RCP 请求及设备网络恢复仍待真机验证。
 
 日志和匿名结果保存在被忽略的 `.local/ci/api-pool-ci.log`、`api-pool-native-lint.log`、`api-pool-native-build.log`、`api-pool-live-result.json`；不提交真实书目响应、账户数据或签名材料。
+
+### Issue #33 EPUB 进度与末页完成
+
+2026-12-04，从 `main`（`a4ff3a0`）建立 [Issue #33](https://github.com/yyy-router/Library-HM/issues/33) 的独立分支 `fix/epub-reading-progress`，工作区在 `.local/worktrees/epub-progress`；根目录 `feat/api-pool` 尚未提交的改动保留，不混入本修复。
+
+原生适配器此前把资源内 `fraction` 固定为 0，书架只反映当前资源的起点。《挽救计划》进入末尾“注释”后始终显示 86%，同资源内翻页不推进，也无法达到 100%。当前结合实际 `PAGE_ON_SHOW.endDomPos` 与解析器提供的 XHTML，按节点文本长度和原子图片计算资源内比例，再沿用既有资源大小权重。进入最后资源、加载成功或调用翻页都不代表读完。
+
+索引保留格式化空白节点的序号，处理嵌套文本、链接、XML 实体、图片与明确隐藏内容；仅缓存路径、长度及累计权重，最多 8 个资源，每资源限制 8 MiB、10,000 个内容片段和 128 层嵌套。未知 DOM 形式、无法对应的偏移、未支持的内容或超出索引限额时保守使用资源起点，不伪造完成，也不阻止原生阅读。官方只定义起止位置为字符串，没有公开内部编码，当前映射兼容设备实测格式，不能宣称覆盖任意 EPUB/CSS 或未来 SDK。
+
+阅读位置继续保存实际 DOM，不修改原图书。资源结束时采用已经显示的最后字符锚点，避免重开时 SDK 将页首对齐到前一页而把 100% 回退到 99%；其他页面继续保存页首。存储去重同时比较定位和真实进度，修正同一舍入定位串对应的完成百分比时也会落盘。阅读界面保持不显示页码和全书进度。
+
+新增 10 项回归：资源内推进、长末段不提前完成、嵌套/实体与偏移边界、纯图片、未知内容、隐藏属性与普通 `data-hidden` 的区分、空白节点编号、原生末页锚点、完成后的保存/重开/回翻，以及同定位的完成值更新。完整 `npm run ci` 共 332 项通过，59 个逻辑源文件检查通过；原生编译和本地调试签名通过。官方 Lint 完整扫描为 0 错误、3 条既有警告；位于 `.local` 的 worktree 会被仓库默认 ignore 规则跳过，因此使用被忽略的等价本地配置显式指定源码绝对路径，仅移除该工作区目录的忽略，不更改共享门禁配置。最初空报告不算有效验收。
+
+平板使用已有《挽救计划》，修复前 86%，修复后观察到注释内推进、末页到达 100% 并显示“已读完”；2,607,132 字节的无诊断包验证正常重开和冷启动再打开均保持“已读完”，用户也确认手动测试通过。收尾随后补强隐藏属性识别，防止 `data-hidden` 或其他属性文本被当成隐藏内容，并扩充现有回归；最终签名包为 2,610,453 字节，逻辑测试、官方 Lint 和原生编译通过。此时设备已断开，最后一包未成功更新；断连后脚本读取的旧 UI 缓存不算新验证，不以早先的设备结果证明这项属性边界。未下载或删除图书，原书文件保留。横竖屏/字号/主题的完整组合和异常 EPUB 仍不宣称已覆盖。说明依据 [Reader Kit 页面信息](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/reader-read-core/) 和 [进度通知](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/reader-progress/)，`pageOffset` 继续作为资源内的零基页序号，不当作百分比。
+
+修复工作区的日志为 `.local/ci/progress-ci.log`、`progress-native-build.log`、`progress-native-lint.log`，有效 Lint 报告为 `.local/ci/reports/progress-codelinter.json`。根工作区 `.local/ci/epub-progress-accept-summary.json` 记录有效验收与最终包的边界，`screenshots/epub-progress-final-*` 为早先有效包截图，均保持忽略；断连后生成的 `epub-progress-final-accept.json` 不作为最终包通过证据。本机 HDC 辅助脚本已加强失败识别，遇到设备缺失直接停止，不再读取旧布局。临时 `EPUBProgressDebug` 日志及诊断入口已从源码移除；不提交图书内容、设备截图、签名和账号数据。代码尚未提交、推送或建立 PR，远端双门禁待后续授权推送后执行。
 
 ### PR #30 评审修复
 

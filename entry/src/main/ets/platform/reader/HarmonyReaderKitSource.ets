@@ -6,6 +6,7 @@ import { AppError } from '../../core/error/AppError';
 import { BookFileReader, BookFileValidator, BookZipEntry } from '../../data/local/BookFileValidator';
 import { EpubChapter, EpubDocument, EpubSource, EpubTocItem } from '../../domain/service/EpubReader';
 import { LocalBookFile } from '../../domain/model/LocalBookFile';
+import { ReaderKitProgressIndex } from '../../data/local/ReaderKitProgressIndex';
 
 // 只约束独立单图页的显示，不改正文排版或原 EPUB 文件。
 export function fitEpubImagePage(content: string): string {
@@ -25,11 +26,23 @@ export function fitEpubImagePage(content: string): string {
 
 class ImageFitBookParser extends bookParser.BookParserHandler {
   private readonly delegate: bookParser.BookParserHandler;
-  constructor(delegate: bookParser.BookParserHandler) { super(); this.delegate = delegate; }
+  private readonly progress: Map<number, ReaderKitProgressIndex>;
+  constructor(delegate: bookParser.BookParserHandler, progress: Map<number, ReaderKitProgressIndex>) {
+    super(); this.delegate = delegate; this.progress = progress;
+  }
   getBookInfo(): bookParser.BookInfo { return this.delegate.getBookInfo(); }
   getSpineList(): bookParser.SpineItem[] { return this.delegate.getSpineList(); }
   getCatalogList(): bookParser.CatalogItem[] { return this.delegate.getCatalogList(); }
-  async getSpineItemContent(index: number): Promise<string> { return fitEpubImagePage(await this.delegate.getSpineItemContent(index)); }
+  async getSpineItemContent(index: number): Promise<string> {
+    const content = fitEpubImagePage(await this.delegate.getSpineItemContent(index));
+    const progress = ReaderKitProgressIndex.create(content);
+    this.progress.delete(index);
+    if (progress) {
+      this.progress.set(index, progress);
+      if (this.progress.size > 8) this.progress.delete(this.progress.keys().next().value!);
+    }
+    return content;
+  }
   getResourceContent(index: number, path: string): ArrayBuffer { return this.delegate.getResourceContent(index, path); }
   getDomPosByCatalogHref(href: string): string { return this.delegate.getDomPosByCatalogHref(href); }
   getAbsoluteResourcePath(index: number): string { return this.delegate.getAbsoluteResourcePath(index); }
@@ -64,8 +77,9 @@ export class HarmonyReaderKitDocument implements EpubDocument {
   private users: number = 0;
   private closed: boolean = false;
   private cleaned: boolean = false;
+  private readonly progress: Map<number, ReaderKitProgressIndex> = new Map<number, ReaderKitProgressIndex>();
   constructor(parser: bookParser.BookParserHandler, cleanup: () => void, entries: BookZipEntry[] = []) {
-    this.parser = parser; this.cleanup = cleanup; this.title = parser.getBookInfo().bookTitle;
+    this.parser = new ImageFitBookParser(parser, this.progress); this.cleanup = cleanup; this.title = parser.getBookInfo().bookTitle;
     const raw = parser.getSpineList();
     if (!raw.length || raw.length > 3000 || raw.some((item: bookParser.SpineItem) => !Number.isSafeInteger(item.index) || item.index < 0) ||
       new Set(raw.map((item: bookParser.SpineItem) => item.index)).size !== raw.length) throw new AppError('EPUB_PARSE', 'EPUB 没有有效的阅读顺序。');
@@ -102,6 +116,7 @@ export class HarmonyReaderKitDocument implements EpubDocument {
       return new EpubChapter(item.idRef, this.toc.find((entry: EpubTocItem) => entry.path === item.idRef)?.title ?? '', size > 0 ? size : 1);
     });
   }
+  chapterFraction(index: number, endDomPos: string): number | undefined { return this.progress.get(index)?.fraction(endDomPos); }
   private sameResource(left: string, right: string): boolean {
     if (!left || !right) return false;
     try { return decodeURIComponent(left.split('#')[0]).replace(/^\.\//, '') === decodeURIComponent(right.split('#')[0]).replace(/^\.\//, ''); }
@@ -115,7 +130,7 @@ export class HarmonyReaderKitDocument implements EpubDocument {
   }
   close(): void { this.closed = true; this.tryCleanup(); }
   private tryCleanup(): void {
-    if (this.closed && this.users === 0 && !this.cleaned) { this.cleaned = true; this.cleanup(); }
+    if (this.closed && this.users === 0 && !this.cleaned) { this.cleaned = true; this.progress.clear(); this.cleanup(); }
   }
 }
 
@@ -152,7 +167,7 @@ export class HarmonyReaderKitSource implements EpubSource {
       if ((await fs.stat(path)).size !== local.size) throw new AppError('EPUB_FILE', 'EPUB 阅读副本未完整保存，请检查存储空间。');
       const parser = await bookParser.getDefaultHandler(path);
       const owned = session;
-      return new HarmonyReaderKitDocument(new ImageFitBookParser(parser), () => { this.removeSession(owned); }, entries);
+      return new HarmonyReaderKitDocument(parser, () => { this.removeSession(owned); }, entries);
     } catch (error) {
       if (session) this.removeSession(session);
       if (error instanceof AppError) throw error;
