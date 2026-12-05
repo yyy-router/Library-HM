@@ -6,6 +6,8 @@ import { UnavailableFileImporter } from '../data/local/UnavailableFileImporter';
 import { EapiAccountRepository } from '../data/remote/EapiAccountRepository';
 import { EapiBookCatalogRepository } from '../data/remote/EapiBookCatalogRepository';
 import { EapiClient } from '../data/remote/EapiClient';
+import { EapiEndpointPool } from '../data/remote/EapiEndpointPool';
+import { BookSourceIdentity } from '../domain/model/BookSourceIdentity';
 import { EapiSessionStore } from '../data/remote/EapiSessionStore';
 import { MemorySessionVault, SessionVault } from '../core/security/SessionVault';
 import { AccountRepository } from '../domain/repository/AccountRepository';
@@ -24,7 +26,8 @@ import { EpubSource } from '../domain/service/EpubReader';
 
 // 应用级装配入口：后续只在这里替换真实网络、文件与持久化实现。
 export class AppContainer {
-  readonly http: HttpClient;
+  readonly apiPool: EapiEndpointPool;
+  get http(): HttpClient { return this.apiPool.current; }
   readonly api: EapiClient;
   readonly catalog: BookCatalogRepository;
   readonly bookshelf: BookshelfRepository;
@@ -39,12 +42,12 @@ export class AppContainer {
   constructor(transport: HttpTransport = new UnconfiguredHttpTransport(), baseUrl: string = AppConfig.API_BASE_URL,
     vault: SessionVault = new MemorySessionVault(), imageEncoder?: ImageSourceEncoder,
     bookshelf: BookshelfRepository = new MemoryBookshelfRepository(), files?: BookFileStore,
-    readerSettings: ReaderSettingsRepository = new MemoryReaderSettings(), epub?: EpubSource) {
-    const config = new HttpConfig();
-    config.baseUrl = baseUrl;
-    config.headers = { 'accept': 'application/json', 'source': 'android' };
-    this.http = new HttpClient(transport, config);
-    this.api = new EapiClient(this.http, new EapiSessionStore(vault, baseUrl));
+    readerSettings: ReaderSettingsRepository = new MemoryReaderSettings(), epub?: EpubSource, apiTransport?: HttpTransport) {
+    const origin = BookSourceIdentity.normalize(baseUrl);
+    const origins = BookSourceIdentity.forOrigin(origin) === BookSourceIdentity.ZLIBRARY ?
+      [origin, ...AppConfig.apiOrigins().filter((candidate: string) => candidate !== origin)] : [origin];
+    this.apiPool = new EapiEndpointPool(apiTransport ?? transport, origins);
+    this.api = new EapiClient(this.apiPool, new EapiSessionStore(vault, this.apiPool.sourceId));
     this.catalog = new EapiBookCatalogRepository(this.api);
     this.bookshelf = bookshelf;
     this.account = new EapiAccountRepository(this.api);

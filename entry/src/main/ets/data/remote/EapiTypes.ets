@@ -33,6 +33,8 @@ export interface EapiBook {
 export interface EapiFile { downloadLink?: string; filename?: string; }
 export interface EapiPagination { current?: number | string; total_pages?: number | string; }
 export interface EapiEnvelope {
+  // 由客户端覆盖写入的请求来源，不信任服务端提供的同名字段。
+  requestOrigin?: string;
   success?: number | boolean;
   error?: string;
   user?: EapiUser;

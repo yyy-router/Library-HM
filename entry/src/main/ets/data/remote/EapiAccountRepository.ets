@@ -1,9 +1,8 @@
 import { AppError } from '../../core/error/AppError';
-import { HttpParameter } from '../../core/network/HttpTypes';
 import { AccountSession } from '../../domain/model/AccountSession';
 import { AccountRepository } from '../../domain/repository/AccountRepository';
 import { EapiClient } from './EapiClient';
-import { readCount, readId, readText, RpcLoginEnvelope } from './EapiTypes';
+import { readCount, readId, readText } from './EapiTypes';
 
 export class EapiAccountRepository implements AccountRepository {
   private readonly api: EapiClient;
@@ -31,13 +30,7 @@ export class EapiAccountRepository implements AccountRepository {
   async signIn(email: string, password: string): Promise<AccountSession> {
     if (!email.trim() || !password) throw new AppError('INVALID_CREDENTIALS', '请填写邮箱和密码。');
     const version = this.api.sessions.version;
-    const response = await this.api.http.postForm('/rpc.php', [
-      new HttpParameter('isModal', 'true'), new HttpParameter('email', email.trim()),
-      new HttpParameter('password', password), new HttpParameter('site_mode', 'books'),
-      new HttpParameter('action', 'login'), new HttpParameter('gg_json_mode', '1'),
-      new HttpParameter('redirectUrl', `${this.api.http.baseUrl}/`)
-    ]);
-    const result = response.json<RpcLoginEnvelope>();
+    const result = await this.api.login(email.trim(), password);
     const id = readId(result?.response?.user_id);
     const key = readText(result?.response?.user_key);
     if (!id || !key || (Array.isArray(result.errors) && result.errors.length > 0)) {
