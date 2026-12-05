@@ -105,6 +105,28 @@ test('unregistered legacy origins and future session versions are preserved rath
  const future=JSON.stringify({version:99,unknown:'future data'});await vault.write(future);
  await assert.rejects(new EapiSessionStore(vault,A).restore(),{code:'SESSION_STORAGE'});assert.equal(await vault.read(),future);
 });
+
+test('foreign source records are preserved before applying current-source credential rules',async()=>{
+ for(const record of [
+  {version:2,sourceId:'other-provider',id:'reader-alice',key:'synthetic-key'},
+  {version:2,sourceId:'other-provider',id:'0',key:'synthetic-key'},
+  {version:2,sourceId:'other-provider',id:'42',key:123},
+  {version:2,sourceId:'other-provider',credential:{opaque:'synthetic-value'}},
+  {origin:'https://other.example.invalid',id:'reader-alice',key:'synthetic-key'}
+ ]){
+  const vault=new MemorySessionVault(),original=JSON.stringify(record);await vault.write(original);
+  const sessions=new EapiSessionStore(vault,'zlibrary');await sessions.restore();await sessions.restore();
+  assert.equal(await vault.read(),original);assert.equal(sessions.display,undefined);assert.throws(()=>sessions.headers(),{code:'AUTH_REQUIRED'});
+ }
+});
+
+test('invalid credentials for the current source are still cleared after identity selection',async()=>{
+ for(const credentials of [{id:'reader-alice',key:'synthetic-key'},{id:'0',key:'synthetic-key'},{id:'42',key:123},{id:'42'}]){
+  const vault=new MemorySessionVault();await vault.write(JSON.stringify({version:2,sourceId:'zlibrary',...credentials}));
+  const sessions=new EapiSessionStore(vault,'zlibrary');await sessions.restore();
+  assert.equal(await vault.read(),undefined);assert.equal(sessions.display,undefined);
+ }
+});
 test('legacy session migration failure retains its old value and can be retried',async()=>{
  const original=JSON.stringify({origin:D,id:'42',key:'synthetic-key'});let stored=original,fail=true;
  const vault={read:async()=>stored,write:async value=>{if(fail)throw new Error('write failure');stored=value;},clear:async()=>{stored=undefined;}};
@@ -130,6 +152,41 @@ test('public and authenticated metadata use the pool, and non-JSON validation pa
 test('business errors and download quotas do not initiate a pool replay',async()=>{
  const {app,calls,vault}=await authenticated(request=>request.url.endsWith('/eapi/info')?json({success:1}):json({success:0,error:'Daily download limit reached'},403));
  await assert.rejects(app.api.getDownloadLink(selected()),{code:'DOWNLOAD_LIMIT'});assert.equal(calls.filter(call=>call.url.endsWith('/file')).length,1);assert.ok(await vault.read());
+});
+
+test('a rejected health probe blocks login and download links without failover, credential loss or cooldown',async()=>{
+ for(const success of [0,false])for(const kind of ['login','download']){
+  let reject=true;
+  const {app,calls,vault}=await authenticated(request=>{
+   if(request.url.endsWith('/eapi/info'))return json(reject&&request.url.startsWith(A)?{success,error:'Access denied'}:{success:1});
+   return json({success:1,response:{user_id:42,user_key:'synthetic-key'},file:{downloadLink:'https://files.example.invalid/book.epub'}});
+  });
+  const before=await vault.read();
+  const submit=()=>kind==='login'?app.api.login('reader@example.invalid','synthetic-password'):app.api.getDownloadLink(selected());
+  await assert.rejects(submit(),{code:'REMOTE_REJECTED'});
+  assert.deepEqual(calls.map(call=>call.url),[A+'/eapi/info']);assert.equal(app.api.http.baseUrl,A);assert.equal(await vault.read(),before);
+  assert.equal(calls[0].headers['remix-userkey'],undefined);assert.equal(calls[0].body,undefined);
+  reject=false;await submit();
+  assert.deepEqual(calls.map(call=>call.url),[A+'/eapi/info',A+'/eapi/info',A+(kind==='login'?'/rpc.php':'/eapi/book/7/abc/file')]);
+ }
+});
+
+test('malformed health-probe JSON still permits failover before a single login submission',async()=>{
+ const calls=[],app=new AppContainer({send:async request=>{
+  calls.push(request);if(request.url.startsWith(A))return new HttpResponse(200,'<html>gateway</html>');
+  return request.url.endsWith('/eapi/info')?json({success:1}):json({response:{user_id:42,user_key:'synthetic-key'}});
+ }},A);
+ await app.api.login('reader@example.invalid','synthetic-password');
+ assert.deepEqual(calls.map(call=>call.url),[A+'/eapi/info',B+'/eapi/info',B+'/rpc.php']);
+ for(const call of calls.slice(0,2)){assert.equal(call.headers['remix-userkey'],undefined);assert.equal(call.body,undefined);}
+});
+
+test('HTTP authentication and rate limits during health probing preserve the session and never submit business calls',async()=>{
+ for(const status of [401,403,429]){
+  const {app,calls,vault}=await authenticated(()=>new HttpResponse(status,'')),before=await vault.read();
+  await assert.rejects(app.api.getDownloadLink(selected()),{code:HttpErrorCode.Status,status});
+  assert.deepEqual(calls.map(call=>call.url),[A+'/eapi/info']);assert.equal(await vault.read(),before);
+ }
 });
 test('a login probes without credentials and never repeats its password submission after a gateway failure',async()=>{
  const calls=[],app=new AppContainer({send:async request=>{calls.push(request);return request.url.endsWith('/eapi/info')?json({success:1}):new HttpResponse(504,'');}},A);

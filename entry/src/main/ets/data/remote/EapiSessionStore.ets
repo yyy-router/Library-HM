@@ -37,14 +37,14 @@ export class EapiSessionStore {
     let saved: SavedSession;
     try { saved = JSON.parse(value) as SavedSession; } catch { await this.clear(); return; }
     if (saved && saved.version !== undefined && saved.version !== 2) throw new AppError('SESSION_STORAGE', '登录数据版本暂不支持，原有数据已保留。');
-    if (!saved || typeof saved.id !== 'string' || !/^\d+$/.test(saved.id) || /^0+$/.test(saved.id) ||
+    // 其他书源的凭据格式未知，先识别归属，再应用当前书源的校验规则。
+    const identity = typeof saved?.sourceId === 'string' && saved.sourceId ? saved.sourceId :
+      typeof saved?.origin === 'string' ? BookSourceIdentity.forOrigin(saved.origin) : '';
+    if (identity && identity !== this.sourceId) { this.restored = true; return; }
+    if (!saved || !identity || typeof saved.id !== 'string' || !/^\d+$/.test(saved.id) || /^0+$/.test(saved.id) ||
       typeof saved.key !== 'string' || !saved.key || /[\r\n]/.test(saved.key)) {
       await this.clear(); return;
     }
-    const identity = typeof saved.sourceId === 'string' && saved.sourceId ? saved.sourceId :
-      typeof saved.origin === 'string' ? BookSourceIdentity.forOrigin(saved.origin) : '';
-    if (!identity) { await this.clear(); return; }
-    if (identity !== this.sourceId) { this.restored = true; return; }
     if (saved.version !== 2 || !saved.sourceId) {
       const migrated: SavedSession = { version: 2, sourceId: this.sourceId, id: saved.id, key: saved.key };
       await this.enqueue(async () => {

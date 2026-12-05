@@ -90,8 +90,11 @@ export class EapiEndpointPool {
     if (!this.preparing) {
       const operation = this.read(async (http: HttpClient): Promise<HttpClient> => {
         const value = (await http.get('/eapi/info', { connectTimeoutMs: 3000, readTimeoutMs: 5000 })).json<EapiEnvelope>();
-        if (!value || typeof value !== 'object' || Array.isArray(value) || (value.success !== 1 && value.success !== true)) {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) {
           throw new HttpError(HttpErrorCode.InvalidJson);
+        }
+        if (value.success !== 1 && value.success !== true) {
+          throw new AppError('REMOTE_REJECTED', '书源未接受请求，请稍后重试。');
         }
         return http;
       });
