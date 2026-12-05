@@ -501,13 +501,32 @@ test('collection order survives clock rollback and duplicate enrichment without 
   const f = fixture(t); let now = 2000;
   const shelf = f.createRepository(() => now);
   await shelf.addBook(sparseBook('a')); now = 1000; await shelf.addBook(book('b')); await shelf.addBook(book('c'));
-  const before = f.state.stores.at(-1).db.prepare('SELECT rowid, collected_at FROM shelf_books WHERE collection_key = ?').get('remote:a');
+  const before = f.state.stores.at(-1).db.prepare('SELECT rowid, collected_at FROM shelf_books WHERE collection_key = ?').get(sparseBook('a').collectionKey);
+  assert.ok(before);
   now = 5000; await shelf.addBook(completeBook('a'));
   f.close();
   const restored = await f.createRepository().listBooks();
   assert.deepEqual(Array.from(restored, item => item.source.id), ['c', 'b', 'a']);
-  const after = f.state.stores.at(-1).db.prepare('SELECT rowid, collected_at FROM shelf_books WHERE collection_key = ?').get('remote:a');
+  const after = f.state.stores.at(-1).db.prepare('SELECT rowid, collected_at FROM shelf_books WHERE collection_key = ?').get(sparseBook('a').collectionKey);
   assert.deepEqual(after, before);
+});
+
+test('legacy mirror metadata keeps its database key, row order, file, history and bookmarks after mirror enrichment', async t => {
+  const f=fixture(t),shelf=f.createRepository();await shelf.listBooks();
+  const original=new Book('legacy-book-id','Legacy title','',BookFormat.PDF,'','',false,'',0.75,'',undefined,
+    new RemoteBookSource('https://z-lib.gd','77','','','PDF')).withLocalFile(new LocalBookFile('/data/original.pdf',123,'PDF'));
+  const snapshot=JSON.parse(BookSnapshot.encode(original));delete snapshot.source.sourceId;
+  f.state.stores.at(-1).db.prepare('INSERT INTO shelf_books VALUES (?, ?, ?, ?)').run(original.id,'remote:77',JSON.stringify(snapshot),1234);
+  await shelf.saveReadingRecord(new ReadingRecord(original,0.4,'pdf:v1:3:10',2345));await shelf.savePageBookmark(original.id,3,'Keep my note');
+  const before=f.state.stores.at(-1).db.prepare('SELECT rowid, collected_at FROM shelf_books WHERE book_id = ?').get(original.id);
+  const incoming=new Book('new-mirror-book-id','Other title','Filled author',BookFormat.PDF,'','',false,'',0.75,'',undefined,
+    new RemoteBookSource('https://z-lib.by','77','new-hash','','PDF'));
+  await shelf.addBook(incoming);f.close();const reopened=f.createRepository(),books=await reopened.listBooks();
+  assert.equal(books.length,1);assert.equal(books[0].id,original.id);assert.equal(books[0].title,'Legacy title');
+  assert.equal(books[0].source.sourceId,'zlibrary');assert.equal(books[0].source.origin,'https://z-lib.gd');assert.equal(books[0].source.hash,'new-hash');
+  assert.equal(books[0].collectionKey,'remote:77');assert.equal(books[0].localFile.uri,original.localFile.uri);
+  assert.equal((await reopened.getReadingRecord(original.id)).locator,'pdf:v1:3:10');assert.equal((await reopened.listPageBookmarks(original.id))[0].note,'Keep my note');
+  assert.deepEqual(f.state.stores.at(-1).db.prepare('SELECT rowid, collected_at FROM shelf_books WHERE book_id = ?').get(original.id),before);
 });
 
 test('snapshot limits count UTF-8, JSON escaping and duplicated key columns before writing', () => {

@@ -19,7 +19,7 @@ export class EapiBookCatalogRepository implements BookCatalogRepository {
     const result = await this.api.post('/eapi/book/search', [new HttpParameter('message', keyword.trim()),
       new HttpParameter('page', `${page}`), new HttpParameter('limit', '20'),
       new HttpParameter('extensions[]', 'epub'), new HttpParameter('extensions[]', 'pdf')]);
-    const books = this.mapBooks(result.books);
+    const books = this.mapBooks(result.books, result.requestOrigin!);
     const pagination = result.pagination;
     let total: number | undefined;
     if (pagination !== undefined && pagination !== null) {
@@ -39,15 +39,17 @@ export class EapiBookCatalogRepository implements BookCatalogRepository {
   }
 
   async getRecommended(): Promise<Book[]> {
-    return this.mapBooks((await this.api.get('/eapi/user/book/recommended')).books);
+    const result = await this.api.get('/eapi/user/book/recommended');
+    return this.mapBooks(result.books, result.requestOrigin!);
   }
 
   async getPopular(): Promise<Book[]> {
-    return this.mapBooks((await this.api.getPublic('/eapi/book/most-popular')).books);
+    const result = await this.api.getPublic('/eapi/book/most-popular');
+    return this.mapBooks(result.books, result.requestOrigin!);
   }
 
   async getDetails(book: Book): Promise<BookDetails> {
-    const item = (await this.api.getBookDetails(book)).book;
+    const result = await this.api.getBookDetails(book), item = result.book;
     const source = book.source;
     if (!source || !item || typeof item !== 'object' || Array.isArray(item) ||
       !readBookText(item.title) || (item.id !== undefined && readId(item.id) !== source.id) ||
@@ -60,7 +62,7 @@ export class EapiBookCatalogRepository implements BookCatalogRepository {
       format, readBookText(item.description, true) || book.description, book.localUri, book.isDemo,
       book.coverAsset, book.coverAspectRatio, book.coverBackground, book.localFile,
       new RemoteBookSource(source.origin, source.id, source.hash,
-        this.coverUrl(readText(item.cover)) || source.coverUrl, extension.toUpperCase()));
+        this.coverUrl(readText(item.cover), result.requestOrigin!) || source.coverUrl, extension.toUpperCase(), source.sourceId));
     return new BookDetails(detailedBook, readBookText(item.publisher), this.scalar(item.year),
       readBookText(item.language), this.scalar(item.pages), this.scalar(item.edition),
       this.scalar(item.identifier) || this.scalar(item.isbn), this.fileSize(item));
@@ -90,7 +92,7 @@ export class EapiBookCatalogRepository implements BookCatalogRepository {
       .map((value: EapiAuthor) => readBookText(value.name)).filter((value: string) => value.length > 0).join('、');
   }
 
-  private mapBooks(items: EapiBook[] | undefined): Book[] {
+  private mapBooks(items: EapiBook[] | undefined, origin: string): Book[] {
     if (!Array.isArray(items)) throw new AppError('INVALID_RESPONSE', '书源未返回有效的书籍列表。');
     const books: Book[] = [];
     const seen: Set<string> = new Set();
@@ -107,7 +109,7 @@ export class EapiBookCatalogRepository implements BookCatalogRepository {
       const format = extension === 'pdf' ? BookFormat.PDF : extension === 'epub' ? BookFormat.EPUB : BookFormat.Unknown;
       books.push(new Book(`remote:${id}:${hash}`, title, author, format,
         readBookText(item.description, true), '', false, '', 0.75, '#E8EEE7', undefined,
-        new RemoteBookSource(this.api.http.baseUrl, id, hash, this.coverUrl(readText(item.cover)), extension.toUpperCase())));
+        new RemoteBookSource(origin, id, hash, this.coverUrl(readText(item.cover), origin), extension.toUpperCase())));
     });
     if (items.length > 0 && books.length === 0) {
       throw new AppError('INVALID_RESPONSE', '书源返回了书目，但缺少有效的书名或编号，请稍后重试。');
@@ -115,8 +117,8 @@ export class EapiBookCatalogRepository implements BookCatalogRepository {
     return books;
   }
 
-  private coverUrl(value: string): string {
-    const url = value.startsWith('//') ? `https:${value}` : value.startsWith('/') ? `${this.api.http.baseUrl}${value}` : value;
+  private coverUrl(value: string, origin: string): string {
+    const url = value.startsWith('//') ? `https:${value}` : value.startsWith('/') ? `${origin}${value}` : value;
     return isHttpsUrl(url) ? url : '';
   }
 }
