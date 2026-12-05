@@ -36,7 +36,9 @@ const detailBook = (id = '1', hash = 'hash-a', base = origin) => new Book(`remot
   `Book ${id}`, 'List author', BookFormat.Unknown, '', '', false, '', 0.75, '', undefined,
   new RemoteBookSource(base, id, hash, 'https://covers.example.invalid/list.jpg'));
 
-test('anonymous details enrich sparse list metadata and preserve the selected identity without requesting a file', async () => {
+test('anonymous details enrich sparse list metadata and preserve the selected identity without requesting a file', async t => {
+  // The pool deducts elapsed time; freeze its clock for exact configured-timeout assertions.
+  t.mock.method(Date, 'now', () => 1000);
   const calls = [];
   const selected = detailBook();
   const app = new AppContainer({ send: async request => {
@@ -323,7 +325,8 @@ test('binary responses keep their bytes and an unexpected text body cannot masqu
   assert.deepEqual(n.tasks.map(task => task.destroyed), [1, 1]);
 });
 
-test('production repositories share real HTTP login/profile/search/recommendation/detail/file-link requests', async () => {
+test('production repositories share real HTTP login/profile/search/recommendation/detail/file-link requests', async t => {
+  t.mock.method(Date, 'now', () => 1000);
   const calls = [], vault = new MemorySessionVault();
   const app = new AppContainer({ send: async request => {
     calls.push(request);
