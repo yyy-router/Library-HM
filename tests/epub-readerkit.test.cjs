@@ -466,6 +466,26 @@ test('generated EPUB 2 NCX declares the package identifier and required navigati
   assert.equal((ncx.match(/<navPoint /g)||[]).length,4);assert.deepEqual(Array.from(ncx.matchAll(/playOrder="(\d+)"/g),match=>Number(match[1])),[1,2,3,4]);
 });
 const html=body=>'<html><head><title>Ignored metadata</title></head><body>'+body+'</body></html>';
+test('quoted body delimiters preserve paragraph paths and final-text completion',()=>{
+ for(const tag of ['<body title="a>b">',"<BODY title='a>b' data-label=\"c>d\">",'<body title="a\'b>c">']){
+  const index=ReaderKitProgressIndex.create('<html>'+tag+'<p>text</p><p>tail</p></body></html>');
+  assert.ok(index,tag);assert.equal(index.fraction('0=0#3;@;0'),0.5,tag);
+  assert.equal(index.fraction('1=0#3;@;0'),1,tag);
+ }
+});
+
+test('body boundaries keep original UTF-16 offsets when Unicode lowercasing expands characters',()=>{
+ for(const content of [html('<p>A\u0130B</p>'),'<HTML><HEAD><TITLE>\u0130</TITLE></HEAD><BoDy><p>A\u0130B</p></bOdY></HTML>']){
+  const index=ReaderKitProgressIndex.create(content);assert.ok(index);
+  assert.equal(index.fraction('0=0#0;@;0'),1/3);assert.equal(index.fraction('0=0#2;@;0'),1);
+ }
+});
+
+test('incomplete body tags and unterminated quoted attributes cannot manufacture completion',()=>{
+ for(const content of ['<body title="a>b><p>text</p></body>',"<body title='a>b><p>text</p></body>",'<body><p>text</p>',
+  '<body><p>text</p></body-extra>'])assert.equal(ReaderKitProgressIndex.create(content),undefined,content);
+});
+
 test('EPUB progress advances through displayed content and reaches one only at its final character',()=>{
  const index=ReaderKitProgressIndex.create(html('<h1>Title</h1><p>1234567890</p>'));
  assert.equal(index.fraction('0=0#4;@;0'),1/3);
@@ -510,6 +530,17 @@ test('native displayed end anchors update progress and completion restores the a
  f.emit(1,'0=0#0;@;0',0,3,'0=0#3;@;0');assert.equal((await f.reader.capture()).fraction,0.4);
  f.reader.close();f.document.close();await tick();
 });
+test('native progress reaches completion with quoted body delimiters and Unicode text',async()=>{
+ const content='<html><head><title>\u0130</title></head><body title="a>b"><p>abcde\u0130ghij</p></body></html>';
+ const f=kitFixture({content});await f.document.parser.getSpineItemContent(1);
+ const opening=f.reader.open(f.document,new EpubReadingPosition('spine:1'),20,p=>f.changed.push(p));
+ try{
+  await nativeCall(f,1,opening);f.emit(1,'0=0#0;@;0',0,3,'0=0#3;@;0');assert.equal((await opening).fraction,0.4);
+  f.emit(1,'0=0#4;@;0',1,3,'0=0#9;@;0');const last=await f.reader.capture();
+  assert.equal(last.fraction,1);assert.equal(last.domPos,'0=0#9;@;0');
+ }finally{f.reader.close();f.document.close();await tick();}
+});
+
 test('finished EPUB progress is persisted, restored and moves back when an earlier page is displayed',async()=>{
  const f=await reader(),path=f.native.document.chapters.at(-1).path;
  f.native.emit(new EpubReadingPosition(path,'last-page-anchor',1,4));assert.equal(f.model.progress,1);assert.equal(await f.model.prepareToClose(),true);

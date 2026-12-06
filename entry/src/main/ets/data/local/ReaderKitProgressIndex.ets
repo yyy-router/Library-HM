@@ -22,9 +22,14 @@ export class ReaderKitProgressIndex {
   private total: number = 0;
   static create(content: string): ReaderKitProgressIndex | undefined {
     if (content.length > 8 * 1024 * 1024) return undefined;
-    const body = /<body\b[^>]*>/i.exec(content);
-    const end = content.toLowerCase().lastIndexOf('</body');
-    if (!body || end < body.index + body[0].length) return undefined;
+    const body = /<body\b(?:[^"'<>]|"[^"]*"|'[^']*')*>/i.exec(content);
+    if (!body) return undefined;
+    // 始终使用原字符串的偏移；Unicode 转小写可能改变 UTF-16 长度。
+    const closing = /<\/body\s*>/gi;
+    let end = -1;
+    let match: RegExpExecArray | null;
+    while ((match = closing.exec(content)) !== null) end = match.index;
+    if (end < body.index + body[0].length) return undefined;
     const index = new ReaderKitProgressIndex();
     return index.scan(content.slice(body.index + body[0].length, end)) ? index : undefined;
   }
