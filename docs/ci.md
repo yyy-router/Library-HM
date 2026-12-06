@@ -133,7 +133,7 @@ npm run ci
 
 | 命令或阶段 | 结果 |
 | --- | --- |
-| `npm run ci` | PR #35 合入 main 后：工程、资源、分层、文件及工作流检查通过；61 个纯逻辑源文件类型检查通过；379 项测试全部通过 |
+| `npm run ci` | 将 `main` 合入 PR #35 分支后：工程、资源、分层、文件及工作流检查通过；61 个纯逻辑源文件类型检查通过；379 项测试全部通过 |
 | 官方 Code Linter | PR #35 整合源码完整扫描为 0 个 error、3 个既有 warn；worktree 使用等价的本地绝对路径配置，避免被 `.local` 忽略规则跳过 |
 | `.local/ci/run-local-signing.mjs`（已忽略） | 使用本地已安装依赖运行 Hvigor 原生编译与签名，`BUILD SUCCESSFUL`；本轮未执行 clean 或重新安装依赖 |
 | 原生 HAP | PR #35 整合后在其 worktree 生成未签名 HAP 2,607,398 字节与调试签名 HAP 2,657,166 字节，位于 `entry/build/default/outputs/default/`；未安装本轮整合包 |
@@ -166,13 +166,21 @@ Issue #19 的 `tests/bookshelf.test.cjs` 使用 Node.js 自带 SQLite，在被�
 
 产物、数据库及其日志文件保持忽略，不纳入 Git。设备验收需检查：收藏后强制结束并重启应用仍保留书架；三个首页列表均显示已收藏且不能重复点击；详情收藏后返回首页更新而不跳动列表；退出账户保留本地收藏；分别检查横竖屏和亮暗主题。文件选择导入与真实文档阅读尚未实现。
 
-### PR #35 合入 main 与冲突处理
+### PR #35 评审修复
+
+2026-12-06，在 `fix/epub-reading-progress` 修复 PR #35 的三条有效评审，仍属于 Issue #33：正文起始标签的匹配尊重单、双引号内的 `>`；结束标签在原字符串中忽略大小写查找，不再用转小写后可能变长的字符串偏移截取正文；同步更正本文件的合并方向，明确此前是将 `main` 合入 PR 分支。
+
+新增 4 项回归，覆盖混合引号与分隔符、正文和头部的 Unicode 长度变化、无效正文边界，以及通过原生适配器替身接收实际显示锚点后达到完成状态。修复前四项全部失败，修复后通过；Node.js 24.14.1 下执行 `npm run ci`，383 项测试、61 个逻辑源文件检查通过。官方 Code Linter 为 0 错误、3 条既有警告，Hvigor 原生编译和本地调试签名通过。
+
+本轮日志保存在该 worktree 被忽略的 `.local/ci/pr35-review-before.log`、`pr35-review-ci.log`、`pr35-review-native-lint.log` 和 `pr35-review-native-build.log`，Lint 报告为 `.local/ci/reports/pr35-review-codelinter.json`。本轮未安装到设备或新增真机验收，替身测试不代表 Reader Kit 的真实排版验证；本轮修复须在推送后对最新提交执行远端双门禁。
+
+### PR #35 分支同步 main 与冲突处理
 
 2026-12-05，在 `fix/epub-reading-progress` 合入最新 `main`（`1792b72`，已包含 PR #34 的 API 池及评审修复）。两个分支都从 `a4ff3a0` 分出，各自修改了当前阶段与验证记录，因此只有 `AGENTS.md` 和 `docs/ci.md` 出现文本冲突。处理时保留双方规则与历史验证章节，更新统一的当前状态；README 自动整合 API 池和 EPUB 两部分说明。
 
 已核对 5 个 EPUB 源码/测试文件与原功能提交完全一致，19 个引入的 main 源码/测试/配置文件与 `origin/main` 一致；业务实现没有在冲突处理中被改写。整合版本执行 `npm run ci`，379 项测试、61 个逻辑源文件检查通过；官方 Lint 完整扫描为 0 错误、3 条既有警告，原生编译和本地调试签名通过。日志位于该 worktree 被忽略的 `.local/ci/pr35-main-sync-ci.log`、`pr35-main-sync-native-lint.log`、`pr35-main-sync-native-build.log`，有效 Lint 报告为 `.local/ci/reports/pr35-main-sync-codelinter.json`。
 
-根工作区保持在干净的 `main`，所有整合操作都位于 `.local/worktrees/epub-progress`。本轮未新增真机验证、下载或删除书籍，不沿用旧包证明整合后的设备表现。PR #35 原提审 `dbceb95` 的远端门禁记录保留，本次同步提交仍需重新执行远端双门禁。
+根工作区保持在干净的 `main`，所有整合操作都位于 `.local/worktrees/epub-progress`。本轮未新增真机验证、下载或删除书籍，不沿用旧包证明整合后的设备表现。PR #35 原提审 `dbceb95` 的远端门禁记录保留，本次将 `main` 合入 PR #35 分支的整合提交仍需重新执行远端双门禁。
 
 ### PR #34 评审修复
 
