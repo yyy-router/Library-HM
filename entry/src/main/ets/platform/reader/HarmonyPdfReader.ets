@@ -28,6 +28,7 @@ export class HarmonyPdfReader implements PdfReader {
   private visibleWidth: number = 0;
   private fittedZoom: number = 0;
   private currentZoom: number = 0;
+  private manuallyScaled: boolean = false;
   private verticalDrag: boolean | undefined;
   private horizontalDrag: boolean | undefined;
   private pan: PdfPanPosition | undefined;
@@ -60,6 +61,7 @@ export class HarmonyPdfReader implements PdfReader {
         this.currentZoom = zoom;
         this.scroll = undefined;
         if (this.ready && !this.configuring) {
+          this.manuallyScaled = true;
           onZoom(zoom);
         }
       });
@@ -133,6 +135,7 @@ export class HarmonyPdfReader implements PdfReader {
   setZoom(zoom: number): void {
     if (!this.ready || this.closed || !Number.isFinite(zoom)) return;
     this.controller.setPageFit(pdfService.PageFit.FIT_NONE);
+    this.manuallyScaled = true;
     this.setPageDrag(this.mode !== PdfViewMode.Book, this.mode !== PdfViewMode.Book);
     this.controller.setPageZoom(Math.max(0.5, Math.min(zoom, 5)));
   }
@@ -145,6 +148,7 @@ export class HarmonyPdfReader implements PdfReader {
       this.controller.setPageFit(this.mode === PdfViewMode.Book ? pdfService.PageFit.FIT_PAGE : pdfService.PageFit.FIT_WIDTH);
       this.currentZoom = this.controller.getPageZoom();
       this.fittedZoom = this.mode === PdfViewMode.Book ? this.currentZoom : 0;
+      this.manuallyScaled = false;
       this.setPageDrag(this.mode !== PdfViewMode.Book, this.mode !== PdfViewMode.Book);
       this.controller.goToPage(page);
     } finally { this.configuring = false; }
@@ -152,26 +156,31 @@ export class HarmonyPdfReader implements PdfReader {
   }
 
   setViewMode(mode: PdfViewMode, columns: number = this.columns, pageIndex?: number): number {
+    return this.applyViewMode(mode, columns, pageIndex, false);
+  }
+
+  private applyViewMode(mode: PdfViewMode, columns: number, pageIndex: number | undefined, preserveZoom: boolean): number {
     if (!this.ready || this.closed || (mode !== PdfViewMode.Pdf && mode !== PdfViewMode.Book)) {
       throw new AppError('PDF_VIEW_MODE', 'PDF 尚未就绪，无法切换视图。');
     }
     const previous = this.mode, previousColumns = this.columns;
+    const previousZoom = this.manuallyScaled ? this.currentZoom : undefined;
     this.turnSerial++;
     this.pendingNavigation?.(); this.pendingNavigation = undefined;
     const page = pageIndex !== undefined && Number.isInteger(pageIndex) && pageIndex >= 0 && pageIndex < this.pageCount ? pageIndex : this.controller.getPageIndex();
     this.configuring = true;
     try {
       this.mode = mode; this.columns = columns === 2 ? 2 : 1;
-      this.configure(); this.controller.goToPage(page);
+      this.configure(preserveZoom && mode === previous ? previousZoom : undefined); this.controller.goToPage(page);
       return this.controller.getPageZoom();
     } catch {
       this.mode = previous; this.columns = previousColumns;
-      try { this.configure(); this.controller.goToPage(page); } catch { /* 保留可返回的阅读界面。 */ }
+      try { this.configure(previousZoom); this.controller.goToPage(page); } catch { /* 保留可返回的阅读界面。 */ }
       throw new AppError('PDF_VIEW_MODE', '暂时无法切换阅读视图，请重试。');
     } finally { this.configuring = false; }
   }
 
-  setColumns(columns: number, pageIndex?: number): number { return this.setViewMode(this.mode, columns, pageIndex); }
+  setColumns(columns: number, pageIndex?: number): number { return this.applyViewMode(this.mode, columns, pageIndex, true); }
 
   isPageFitted(): boolean {
     return this.ready && !this.closed && this.fittedZoom > 0 && this.currentZoom <= this.fittedZoom * 1.005;
@@ -197,7 +206,7 @@ export class HarmonyPdfReader implements PdfReader {
     return direction < 0 ? offset <= 8 : offset >= range - 8;
   }
 
-  private configure(): void {
+  private configure(manualZoom?: number): void {
     this.cancelPan();
     this.scroll = undefined; this.lastViewport = undefined; this.viewportZoom = 0; this.naturalWidth = 0; this.visibleWidth = 0;
     const book = this.mode === PdfViewMode.Book;
@@ -206,6 +215,13 @@ export class HarmonyPdfReader implements PdfReader {
     this.controller.setPageFit(book ? pdfService.PageFit.FIT_PAGE : pdfService.PageFit.FIT_WIDTH);
     this.currentZoom = this.controller.getPageZoom();
     this.fittedZoom = book ? this.currentZoom : 0;
+    this.manuallyScaled = false;
+    if (manualZoom !== undefined && Number.isFinite(manualZoom) && manualZoom > 0) {
+      this.controller.setPageFit(pdfService.PageFit.FIT_NONE);
+      this.controller.setPageZoom(manualZoom);
+      this.currentZoom = this.controller.getPageZoom();
+      this.manuallyScaled = true;
+    }
     this.verticalDrag = undefined; this.horizontalDrag = undefined;
     this.setPageDrag(!book, !book);
   }

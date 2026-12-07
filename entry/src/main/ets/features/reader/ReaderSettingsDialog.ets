@@ -34,8 +34,18 @@ export struct ReaderSettingsDialog {
       Text('阅读视图').fontSize(14).fontColor(ReaderTheme.SECONDARY).width('100%')
       this.option(PdfViewMode.Pdf, 'PDF 视图', '连续上下滚动，支持缩放和拖动。')
       this.option(PdfViewMode.Book, '翻书视图', '完整显示书页，左右翻页；横屏自动双页。')
+      Row({ space: 16 }) {
+        Text('显示底部工具栏').fontSize(16).fontColor(ReaderTheme.INK).layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.viewModel.showToolbar })
+          .selectedColor(ReaderTheme.BLUE).accessibilityText('显示底部工具栏')
+          .enabled(this.viewModel.ready && !this.viewModel.settingsSaving && !this.viewModel.pageTurning)
+          .onChange((visible: boolean) => { this.viewModel.changeToolbarVisibility(visible); })
+      }.width('100%')
       if (this.viewModel.settingsMessage) {
         Text(this.viewModel.settingsMessage).fontSize(13).lineHeight(20).fontColor(ReaderTheme.DANGER).width('100%')
+      }
+      if (this.viewModel.toolbarSettingsMessage) {
+        Text(this.viewModel.toolbarSettingsMessage).fontSize(13).lineHeight(20).fontColor(ReaderTheme.DANGER).width('100%')
       }
       if (this.viewModel.settingsSaving) LoadingProgress().width(24).height(24).color(ReaderTheme.BLUE)
     }

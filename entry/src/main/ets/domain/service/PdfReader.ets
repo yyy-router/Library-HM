@@ -20,6 +20,7 @@ export interface PdfReader {
   setZoom(zoom: number): void;
   fitWidth(): void;
   setViewMode(mode: PdfViewMode, columns?: number, pageIndex?: number): number;
+  // 仅调整布局：保留手动倍率；已适应页面时继续适应新布局，并保持逻辑页锚点。
   setColumns(columns: number, pageIndex?: number): number;
   close(): void;
 }

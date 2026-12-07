@@ -395,6 +395,113 @@ test('reading settings switch views without reloading the file and persist the c
   assert.equal(await settings.getViewMode(),PdfViewMode.Pdf); assert.equal(f.driver.state.opens.length,1);
 });
 
+test('PDF toolbar defaults to hidden and persists across books and view modes without reloading or jumping',async()=>{
+  const settings=new MemoryReaderSettings(),f=await fixture(10,{},settings);
+  assert.equal(f.reader.showToolbar,false);f.driver.page(4);f.driver.zoom(2);
+  const surface=f.reader.surfaceVersion;
+  await f.reader.changeToolbarVisibility(true);
+  assert.equal(f.reader.showToolbar,true);assert.equal(await settings.getPdfToolbarVisible(),true);
+  assert.equal(f.reader.pageIndex,4);assert.equal(f.reader.zoom,2);assert.equal(f.reader.surfaceVersion,surface);
+  assert.equal(f.driver.state.opens.length,1);assert.deepEqual(f.driver.state.jumps,[]);assert.deepEqual(f.driver.state.modes,[]);
+  await f.reader.setViewMode(PdfViewMode.Book);assert.equal(f.reader.showToolbar,true);
+  await f.reader.changeToolbarVisibility(false);assert.equal(f.reader.showToolbar,false);
+  await f.reader.setViewMode(PdfViewMode.Pdf);assert.equal(f.reader.showToolbar,false);
+  await f.reader.changeToolbarVisibility(true);assert.equal(await f.reader.prepareToClose(),true);f.reader.dispose();
+  const other=book('toolbar-other');await f.shelf.addBook(other);await f.reader.open(other);await f.reader.attach(viewer());
+  assert.equal(f.reader.showToolbar,true);await f.reader.changeToolbarVisibility(false);f.reader.dispose();
+  const reopened=new ReaderViewModel(f.shelf,files,settings);await reopened.open(f.selected);await reopened.attach(viewer());
+  assert.equal(reopened.showToolbar,false);assert.equal(reopened.pageIndex,4);reopened.dispose();
+});
+
+test('PDF toolbar preference failures roll back visibility and allow retry without clearing other setting errors',async()=>{
+  const settings=new MemoryReaderSettings(),save=settings.savePdfToolbarVisible.bind(settings),f=await fixture(10,{},settings);
+  settings.savePdfToolbarVisible=async()=>{throw new Error('/private/settings');};f.reader.settingsMessage='View mode was not saved';
+  await f.reader.changeToolbarVisibility(true);
+  assert.equal(f.reader.showToolbar,false);assert.equal(f.reader.settingsSaving,false);assert.match(f.reader.toolbarSettingsMessage,/保存失败/);
+  assert.doesNotMatch(f.reader.toolbarSettingsMessage,/private/);assert.equal(f.reader.settingsMessage,'View mode was not saved');
+  settings.savePdfToolbarVisible=save;await f.reader.changeToolbarVisibility(true);
+  assert.equal(f.reader.showToolbar,true);assert.equal(f.reader.toolbarSettingsMessage,'');assert.equal(await settings.getPdfToolbarVisible(),true);
+  f.reader.dispose();
+});
+
+test('PDF toolbar save failure recovers the saved value after an initial read failure',async()=>{
+  const store=nativeReaderSettings();await store.settings.savePdfToolbarVisible(true);
+  const read=store.settings.getPdfToolbarVisible.bind(store.settings);let reads=0;
+  store.settings.getPdfToolbarVisible=async()=>{if(++reads===1)throw new Error('initial read');return read();};
+  const f=await fixture(10,{},store.settings);assert.equal(f.reader.showToolbar,false);
+  store.state.failFlush=true;await f.reader.changeToolbarVisibility(true);
+  assert.equal(f.reader.showToolbar,true);assert.equal(store.state.disk.get('pdf_show_toolbar'),true);
+  assert.equal(reads,2);assert.match(f.reader.toolbarSettingsMessage,/保存失败/);f.reader.dispose();
+});
+
+test('PDF toolbar stays hidden when both saving and recovery reading fail',async()=>{
+  const settings=new MemoryReaderSettings();await settings.savePdfToolbarVisible(true);
+  const f=await fixture(10,{},settings);
+  settings.savePdfToolbarVisible=async()=>{throw new Error('save failed');};
+  settings.getPdfToolbarVisible=async()=>{throw new Error('recovery read failed');};
+  await f.reader.changeToolbarVisibility(false);
+  assert.equal(f.reader.showToolbar,false);assert.equal(f.reader.settingsSaving,false);
+  assert.match(f.reader.toolbarSettingsMessage,/保存失败/);f.reader.dispose();
+});
+
+test('a late PDF toolbar recovery read cannot change the next book or its error state', {timeout:5000},async()=>{
+  const gate=deferred(),started=deferred(),settings=new MemoryReaderSettings(),f=await fixture(10,{},settings);
+  let reads=0;settings.getPdfToolbarVisible=async()=>{if(++reads===1){started.resolve();return gate.promise;}return false;};
+  settings.savePdfToolbarVisible=async()=>{throw new Error('save failed');};
+  const writing=f.reader.changeToolbarVisibility(true);await started.promise;
+  const next=book('recovery-next');await f.shelf.addBook(next);const opening=f.reader.open(next);
+  gate.resolve(true);await writing;assert.equal(await opening,true);await f.reader.attach(viewer());
+  assert.equal(f.reader.book.id,next.id);assert.equal(f.reader.showToolbar,false);
+  assert.equal(f.reader.toolbarSettingsMessage,'');assert.equal(f.reader.settingsSaving,false);f.reader.dispose();
+});
+
+test('PDF reader closing waits for a toolbar recovery read after a failed save', {timeout:5000},async()=>{
+  const gate=deferred(),started=deferred(),settings=new MemoryReaderSettings(),f=await fixture(10,{},settings);
+  settings.savePdfToolbarVisible=async()=>{throw new Error('save failed');};
+  settings.getPdfToolbarVisible=async()=>{started.resolve();return gate.promise;};
+  const writing=f.reader.changeToolbarVisibility(true);await started.promise;
+  let closed=false;const closing=f.reader.prepareToClose().then(result=>{closed=true;return result;});
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(closed,false);
+  gate.resolve(true);await writing;assert.equal(await closing,true);assert.equal(f.reader.showToolbar,true);f.reader.dispose();
+});
+
+test('PDF toolbar reads can fail without blocking reading or resetting a saved view mode',async()=>{
+  const f=await fixture(10,{}, {getViewMode:async()=>PdfViewMode.Book,saveViewMode:async()=>{},
+    getPdfToolbarVisible:async()=>{throw new Error('/private/settings');}});
+  assert.equal(f.reader.ready,true);assert.equal(f.reader.showToolbar,false);assert.equal(f.reader.viewMode,PdfViewMode.Book);
+  assert.match(f.reader.toolbarSettingsMessage,/读取失败/);assert.doesNotMatch(f.reader.toolbarSettingsMessage,/private/);f.reader.dispose();
+});
+
+test('a pending PDF toolbar save blocks conflicting settings and completes before closing', {timeout:5000},async()=>{
+  const gate=deferred(),settings=new MemoryReaderSettings(),save=settings.savePdfToolbarVisible.bind(settings);
+  settings.savePdfToolbarVisible=async visible=>{await gate.promise;await save(visible);};
+  const f=await fixture(10,{},settings),writing=f.reader.changeToolbarVisibility(true);
+  assert.equal(f.reader.settingsSaving,true);await f.reader.changeToolbarVisibility(false);
+  assert.equal(await f.reader.setViewMode(PdfViewMode.Book),false);assert.equal(f.reader.showToolbar,true);
+  let closed=false;const closing=f.reader.prepareToClose().then(result=>{closed=result;return result;});
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(closed,false);
+  gate.resolve();await writing;assert.equal(await closing,true);assert.equal(await settings.getPdfToolbarVisible(),true);
+  await f.reader.changeToolbarVisibility(false);assert.equal(f.reader.showToolbar,true);f.reader.dispose();
+});
+
+test('late PDF toolbar reads cannot overwrite the next book', {timeout:5000},async()=>{
+  const gate=deferred(),started=deferred(),settings=new MemoryReaderSettings();let calls=0;
+  settings.getPdfToolbarVisible=async()=>{if(++calls===1){started.resolve();return gate.promise;}return false;};
+  const first=book('toolbar-first'),second=book('toolbar-second'),shelf=new MemoryBookshelfRepository([first,second]);
+  const reader=new ReaderViewModel(shelf,files,settings),opening=reader.open(first);await started.promise;
+  assert.equal(await reader.open(second),true);gate.resolve(true);assert.equal(await opening,false);
+  assert.equal(reader.book.id,second.id);assert.equal(reader.showToolbar,false);reader.dispose();
+});
+
+for(const fail of [false,true])test(`PDF toolbar save settles before the next book reads settings and isolates late errors: failure=${fail}`, {timeout:5000},async()=>{
+  const gate=deferred(),settings=new MemoryReaderSettings(),save=settings.savePdfToolbarVisible.bind(settings);
+  settings.savePdfToolbarVisible=async visible=>{await gate.promise;if(fail)throw new Error('late settings failure');await save(visible);};
+  const f=await fixture(10,{},settings),writing=f.reader.changeToolbarVisibility(true),next=book('toolbar-next');await f.shelf.addBook(next);
+  const opening=f.reader.open(next);gate.resolve();await writing;assert.equal(await opening,true);await f.reader.attach(viewer());
+  assert.equal(f.reader.book.id,next.id);assert.equal(f.reader.showToolbar,!fail);assert.equal(f.reader.toolbarSettingsMessage,'');
+  assert.equal(f.reader.settingsSaving,false);f.reader.dispose();
+});
+
 test('book turns advance by visible spreads and honor document ends',async()=>{
   const f=await fixture(5);f.reader.updateViewport(1200,600);await f.reader.setViewMode(PdfViewMode.Book);
   f.reader.turnPage(-1);assert.deepEqual(f.driver.state.jumps,[]);
@@ -461,7 +568,7 @@ function nativePdf(options={}) {
     getPageZoom() { state.zoomReads++;if(state.failZoom)throw new Error('/private/loading');return state.zoom; }
     setPageLayout(value) { state.layout=value; }
     setPageContinuous(value) { state.continuous=value; }
-    setPageFit(value) { state.fits.push(value); if(value!==0)state.zoom=1; }
+    setPageFit(value) { state.fits.push(value); if(value!==0)state.zoom=options.fitZoom?.(state.layout)??1; }
     getPageFit() { return state.fits.at(-1)??2; }
     enablePageDrag(vertical,horizontal) { state.drags.push([vertical,horizontal]); }
     goToPage(page) { if(state.failNavigation)throw new Error('/private/native-busy');state.pages.push(page); state.page=page; state.onPage(page); }
@@ -527,6 +634,41 @@ test('native book mode uses noncontinuous full-page layouts and preserves focus 
   assert.equal(f.state.loads.length,1);f.driver.close();assert.throws(()=>f.driver.setColumns(2),{code:'PDF_VIEW_MODE'});
 });
 
+for(const zoom of [0.75,1,2])test(`PDF toolbar height changes preserve manual zoom ${zoom}, responsive columns and the page anchor`,async()=>{
+  const settings=new MemoryReaderSettings();await settings.saveViewMode(PdfViewMode.Book);
+  const selected=book('toolbar-zoom'),shelf=new MemoryBookshelfRepository([selected]),reader=new ReaderViewModel(shelf,files,settings);
+  const native=nativePdf({spreadIndex:true,fitZoom:layout=>layout===2?0.6:1});
+  await reader.open(selected);reader.updateViewport(1000,820);await reader.attach(native.driver);await reader.goToPage(8);
+  reader.changeZoom(zoom);assert.equal(reader.pageIndex,7);
+  await reader.changeToolbarVisibility(true);reader.updateViewport(1000,762);
+  assert.equal(reader.bookColumns,2);assert.equal(reader.zoom,zoom);assert.equal(reader.pageIndex,7);
+  assert.equal(native.state.fits.at(-1),0);native.state.onPage(6);assert.equal(reader.pageIndex,7);
+  await reader.changeToolbarVisibility(false);reader.updateViewport(1000,820);
+  assert.equal(reader.bookColumns,1);assert.equal(reader.zoom,zoom);assert.equal(reader.pageIndex,7);
+  assert.equal(native.state.loads.length,1);await reader.flush();
+  assert.equal((await shelf.getReadingRecord(selected.id)).locator,'pdf:v1:7:10');reader.dispose();
+});
+
+test('column changes retain page-fit behavior and explicit fit clears a previous manual zoom',async()=>{
+  const f=nativePdf({fitZoom:layout=>layout===2?0.6:1});
+  await f.driver.open(book().localFile,7,()=>{},()=>{},PdfViewMode.Book,1);
+  assert.equal(f.driver.setColumns(2,7),0.6);assert.equal(f.state.fits.at(-1),1);assert.equal(f.state.page,7);
+  f.driver.setZoom(2);f.driver.fitWidth();assert.equal(f.driver.setColumns(1,7),1);assert.equal(f.state.fits.at(-1),1);
+  f.driver.close();
+});
+
+test('column changes also preserve a manual pinch scale reported by the native component',async()=>{
+  const f=nativePdf();await f.driver.open(book().localFile,7,()=>{},()=>{},PdfViewMode.Book,1);
+  f.state.zoom=2.3;f.state.onZoom(2.3);
+  assert.equal(f.driver.setColumns(2,7),2.3);assert.equal(f.state.page,7);assert.equal(f.state.fits.at(-1),0);f.driver.close();
+});
+
+test('a failed column change rolls back the layout without discarding manual zoom',async()=>{
+  const f=nativePdf();await f.driver.open(book().localFile,7,()=>{},()=>{},PdfViewMode.Book,1);f.driver.setZoom(2);
+  f.state.failNavigation=true;assert.throws(()=>f.driver.setColumns(2,7),{code:'PDF_VIEW_MODE'});
+  assert.equal(f.state.layout,1);assert.equal(f.state.zoom,2);assert.equal(f.state.fits.at(-1),0);f.driver.close();
+});
+
 test('native double-page opening reports the requested right-page focus inside its actual spread',async()=>{
   const f=nativePdf({spreadIndex:true});const state=await f.driver.open(book().localFile,7,()=>{},()=>{},PdfViewMode.Book,2);
   assert.equal(state.pageIndex,7);assert.equal(f.state.layout,2);assert.equal(f.state.continuous,false);
@@ -566,6 +708,23 @@ test('native preference failures restore the cache, retain persisted mode and pe
   assert.equal(await f.settings.getViewMode(),PdfViewMode.Pdf);assert.equal(f.state.disk.get('pdf_view_mode'),PdfViewMode.Pdf);
   f.state.failFlush=false;await f.settings.saveViewMode(PdfViewMode.Book);assert.equal(f.state.disk.get('pdf_view_mode'),PdfViewMode.Book);
   await assert.rejects(f.settings.saveViewMode('unsupported'),{code:'READER_SETTINGS'});
+});
+
+test('native PDF toolbar preferences default to hidden, persist separately and do not change EPUB settings',async()=>{
+  const f=nativeReaderSettings();assert.equal(await f.settings.getPdfToolbarVisible(),false);
+  await f.settings.saveViewMode(PdfViewMode.Book);await f.settings.saveEpubFontSize(24);await f.settings.saveEpubPageButtons(true);
+  await Promise.all([f.settings.savePdfToolbarVisible(true),f.settings.savePdfToolbarVisible(false),f.settings.savePdfToolbarVisible(true)]);
+  assert.equal(f.state.disk.get('pdf_show_toolbar'),true);f.state.cache=new Map(f.state.disk);
+  assert.equal(await f.settings.getPdfToolbarVisible(),true);assert.equal(await f.settings.getViewMode(),PdfViewMode.Book);
+  assert.equal(await f.settings.getEpubFontSize(),24);assert.equal(await f.settings.getEpubPageButtons(),true);
+  f.state.cache.set('pdf_show_toolbar','true');assert.equal(await f.settings.getPdfToolbarVisible(),false);
+});
+
+test('native PDF toolbar flush failure restores cached visibility and supports retry',async()=>{
+  const f=nativeReaderSettings();await f.settings.savePdfToolbarVisible(false);f.state.failFlush=true;
+  await assert.rejects(f.settings.savePdfToolbarVisible(true),{code:'READER_SETTINGS'});
+  assert.equal(f.state.disk.get('pdf_show_toolbar'),false);assert.equal(await f.settings.getPdfToolbarVisible(),false);
+  f.state.failFlush=false;await f.settings.savePdfToolbarVisible(true);assert.equal(await f.settings.getPdfToolbarVisible(),true);
 });
 
 test('edge gestures reserve page panning until an extra horizontal pull after reaching the boundary',()=>{

@@ -134,26 +134,29 @@ export struct ReaderPage {
         this.viewportWidth = Number(area.width); this.viewportHeight = Number(area.height);
         if (!this.bookmarksVisible) this.viewModel.updateViewport(this.viewportWidth, this.viewportHeight);
       })
-      Column({ space: 8 }) {
-        if (this.viewModel.ready && (this.viewModel.message || this.viewModel.settingsMessage)) {
-          Row({ space: 12 }) {
-            Text(this.viewModel.message || this.viewModel.settingsMessage).fontSize(12).fontColor(ReaderTheme.DANGER).layoutWeight(1)
-            if (this.viewModel.saveFailed) this.action('重试保存', () => true, () => { this.viewModel.saveProgress(); })
-          }.width('100%')
-        }
-        if (this.pageWidth >= 720) {
-          Row() {
-            this.pageControls()
-            Blank()
-            this.zoomControls()
-          }.width('100%')
-        } else {
-          this.pageControls()
-          this.zoomControls()
-        }
+      if (this.viewModel.ready && (this.viewModel.message || this.viewModel.settingsMessage || this.viewModel.toolbarSettingsMessage)) {
+        Row({ space: 12 }) {
+          Text(this.viewModel.message || this.viewModel.settingsMessage || this.viewModel.toolbarSettingsMessage)
+            .fontSize(12).fontColor(ReaderTheme.DANGER).layoutWeight(1)
+          if (this.viewModel.saveFailed) this.action('重试保存', () => true, () => { this.viewModel.saveProgress(); })
+        }.width('100%').padding({ left: 16, right: 16, top: 10, bottom: 12 }).backgroundColor(ReaderTheme.SURFACE)
       }
-      .width('100%').padding({ left: 16, right: 16, top: 10, bottom: 12 })
-      .backgroundColor(ReaderTheme.SURFACE)
+      if (this.viewModel.showToolbar) {
+        Column({ space: 8 }) {
+          if (this.pageWidth >= 720) {
+            Row() {
+              this.pageControls()
+              Blank()
+              this.zoomControls()
+            }.width('100%')
+          } else {
+            this.pageControls()
+            this.zoomControls()
+          }
+        }
+        .width('100%').padding({ left: 16, right: 16, top: 10, bottom: 12 })
+        .backgroundColor(ReaderTheme.SURFACE)
+      }
     }
     .width('100%').height('100%').backgroundColor(ReaderTheme.BACKGROUND)
   }
