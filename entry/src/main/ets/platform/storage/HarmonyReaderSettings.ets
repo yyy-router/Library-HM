@@ -42,6 +42,17 @@ export class HarmonyReaderSettings implements ReaderSettingsRepository {
     }
     return this.opening;
   }
+  getPdfToolbarVisible(): Promise<boolean> {
+    return this.run(async () => (await (await this.open()).get('pdf_show_toolbar', false)) === true);
+  }
+  savePdfToolbarVisible(visible: boolean): Promise<void> {
+    return this.run(async () => {
+      const store = await this.open(), previous = await store.get('pdf_show_toolbar', false);
+      await store.put('pdf_show_toolbar', visible);
+      try { await store.flush(); }
+      catch { await store.put('pdf_show_toolbar', previous); throw new AppError('READER_SETTINGS', '底部工具栏设置保存失败。'); }
+    });
+  }
   getEpubFontSize(): Promise<number> {
     return this.run(async () => {
       const value = await (await this.open()).get('epub_font_size', 20);

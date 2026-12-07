@@ -27,6 +27,8 @@ export class ReaderViewModel {
   viewMode: PdfViewMode = PdfViewMode.Pdf;
   settingsSaving: boolean = false;
   settingsMessage: string = '';
+  showToolbar: boolean = false;
+  toolbarSettingsMessage: string = '';
   pageTurning: boolean = false;
   bookColumns: number = 1;
   invalidLocalFile: LocalBookFile | undefined = undefined;
@@ -46,6 +48,8 @@ export class ReaderViewModel {
   private expectedPage: number | undefined;
   private navigationVersion: number = 0;
   private closing: boolean = false;
+  private closeRequested: boolean = false;
+  private toolbarWrite: Promise<void> = Promise.resolve();
 
   constructor(repository: BookshelfRepository, files?: BookFileStore, settings?: ReaderSettingsRepository) {
     this.repository = repository;
@@ -58,11 +62,13 @@ export class ReaderViewModel {
     this.dispose();
     const version = this.version;
     this.closing = false;
+    this.closeRequested = false;
     this.book = book;
     this.progress = 0; this.pageCount = 0; this.pageIndex = 0; this.zoom = 1;
     this.initialPage = 0; this.savedLocator = ''; this.message = ''; this.saveFailed = false;
     this.invalidLocalFile = undefined;
     this.settingsSaving = false; this.settingsMessage = '';
+    this.showToolbar = false; this.toolbarSettingsMessage = '';
     this.surfaceVersion++;
     if (!book.hasLocalFile()) {
       this.message = '这本书尚无本地文件，请先在书架下载，或导入本地文件。';
@@ -84,6 +90,8 @@ export class ReaderViewModel {
       if (version !== this.version) return false;
       await this.writes;
       if (version !== this.version) return false;
+      await this.toolbarWrite;
+      if (version !== this.version) return false;
       const record = await this.repository.getReadingRecord(book.id);
       if (version !== this.version) return false;
       const position = record ? PdfReadingPosition.parse(record.locator) : undefined;
@@ -96,6 +104,16 @@ export class ReaderViewModel {
         catch { if (version === this.version) this.settingsMessage = '阅读设置读取失败，暂时使用 PDF 视图。'; }
         if (version !== this.version) return false;
         this.viewMode = mode === PdfViewMode.Book ? PdfViewMode.Book : PdfViewMode.Pdf;
+      }
+      if (this.settings?.getPdfToolbarVisible) {
+        try {
+          const visible = await this.settings.getPdfToolbarVisible();
+          if (version !== this.version) return false;
+          this.showToolbar = visible === true;
+        } catch {
+          if (version === this.version) this.toolbarSettingsMessage = '底部工具栏设置读取失败，暂时隐藏工具栏。';
+        }
+        if (version !== this.version) return false;
       }
       this.prepared = true;
     } catch {
@@ -200,7 +218,7 @@ export class ReaderViewModel {
   }
 
   async setViewMode(mode: PdfViewMode): Promise<boolean> {
-    if (this.closing || !this.ready || this.settingsSaving || this.pageTurning || (mode !== PdfViewMode.Pdf && mode !== PdfViewMode.Book)) return false;
+    if (this.closing || this.closeRequested || !this.ready || this.settingsSaving || this.pageTurning || (mode !== PdfViewMode.Pdf && mode !== PdfViewMode.Book)) return false;
     if (mode === this.viewMode && !this.settingsMessage) return true;
     const version = this.version;
     try {
@@ -217,6 +235,21 @@ export class ReaderViewModel {
     catch { if (version === this.version) this.settingsMessage = '视图已切换，但设置未能保存，请在阅读设置中重试。'; }
     finally { if (version === this.version) this.settingsSaving = false; }
     return version === this.version;
+  }
+
+  changeToolbarVisibility(visible: boolean): Promise<void> {
+    if (!this.ready || this.closing || this.closeRequested || this.settingsSaving || this.pageTurning || visible === this.showToolbar) return Promise.resolve();
+    const version = this.version, previous = this.showToolbar;
+    this.showToolbar = visible; this.settingsSaving = true; this.toolbarSettingsMessage = '';
+    this.toolbarWrite = (async (): Promise<void> => {
+      try { await this.settings?.savePdfToolbarVisible?.(visible); }
+      catch {
+        if (version === this.version) {
+          this.showToolbar = previous; this.toolbarSettingsMessage = '底部工具栏设置保存失败，请重试。';
+        }
+      } finally { if (version === this.version) this.settingsSaving = false; }
+    })();
+    return this.toolbarWrite;
   }
 
   get hasPreviousPage(): boolean {
@@ -296,6 +329,11 @@ export class ReaderViewModel {
   prepareToClose(): Promise<boolean> { return this.flushProgress(true); }
   private async flushProgress(forClose: boolean): Promise<boolean> {
     const version = this.version;
+    if (forClose) {
+      this.closeRequested = true;
+      await this.toolbarWrite;
+      if (version !== this.version) return false;
+    }
     this.saveProgress();
     let pending: Promise<void>;
     do {
@@ -305,6 +343,7 @@ export class ReaderViewModel {
     } while (pending !== this.writes);
     // 等待期间接受的页码也须完成保存；成功后在返回前封闭回调，避免关闭窗口中的新写入。
     if (forClose && !this.saveFailed) this.closing = true;
+    if (forClose) this.closeRequested = false;
     return !this.saveFailed;
   }
 
