@@ -239,13 +239,17 @@ export class ReaderViewModel {
 
   changeToolbarVisibility(visible: boolean): Promise<void> {
     if (!this.ready || this.closing || this.closeRequested || this.settingsSaving || this.pageTurning || visible === this.showToolbar) return Promise.resolve();
-    const version = this.version, previous = this.showToolbar;
+    const version = this.version;
     this.showToolbar = visible; this.settingsSaving = true; this.toolbarSettingsMessage = '';
     this.toolbarWrite = (async (): Promise<void> => {
       try { await this.settings?.savePdfToolbarVisible?.(visible); }
       catch {
+        if (version !== this.version) return;
+        let savedVisible: boolean = false;
+        try { savedVisible = (await this.settings?.getPdfToolbarVisible?.()) === true; }
+        catch { /* 无法确认已保存设置时，沿用隐藏工具栏的保守回退。 */ }
         if (version === this.version) {
-          this.showToolbar = previous; this.toolbarSettingsMessage = '底部工具栏设置保存失败，请重试。';
+          this.showToolbar = savedVisible; this.toolbarSettingsMessage = '底部工具栏设置保存失败，请重试。';
         }
       } finally { if (version === this.version) this.settingsSaving = false; }
     })();
