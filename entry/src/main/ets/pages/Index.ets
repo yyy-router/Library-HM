@@ -18,6 +18,7 @@ import { EpubReader } from '../domain/service/EpubReader';
 import { EpubReaderViewModel } from '../features/reader/EpubReaderViewModel';
 import { EpubReaderPage } from '../features/reader/EpubReaderPage';
 import { HarmonyReaderKitView } from '../platform/reader/HarmonyReaderKitView';
+import { ReadingTimeViewModel } from '../features/statistics/ReadingTimeViewModel';
 
 @Entry
 @Component
@@ -38,8 +39,9 @@ struct Index {
     appContainer.catalog, appContainer.bookshelf, appContainer.account);
   @State private bookshelfViewModel: BookshelfViewModel = new BookshelfViewModel(
     appContainer.bookshelf, appContainer.importer, appContainer.downloader, appContainer.files);
-  @State private readerViewModel: ReaderViewModel = new ReaderViewModel(appContainer.bookshelf, appContainer.files, appContainer.readerSettings);
-  @State private epubViewModel: EpubReaderViewModel = new EpubReaderViewModel(appContainer.bookshelf, appContainer.files, appContainer.epub, appContainer.readerSettings);
+  @State private readingTimeViewModel: ReadingTimeViewModel = new ReadingTimeViewModel(appContainer.readingTime);
+  @State private readerViewModel: ReaderViewModel = new ReaderViewModel(appContainer.bookshelf, appContainer.files, appContainer.readerSettings, appContainer.readingTime);
+  @State private epubViewModel: EpubReaderViewModel = new EpubReaderViewModel(appContainer.bookshelf, appContainer.files, appContainer.epub, appContainer.readerSettings, appContainer.readingTime);
   @State private detailsViewModel: BookDetailsViewModel = new BookDetailsViewModel(
     appContainer.catalog, appContainer.bookshelf);
   private loginController: CustomDialogController = new CustomDialogController({
@@ -51,6 +53,8 @@ struct Index {
   });
 
   aboutToAppear(): void {
+    appContainer.readingTime.setForeground(this.appInForeground);
+    this.readingTimeViewModel.load();
     this.homeViewModel.loadSession();
     this.bookshelfViewModel.load();
   }
@@ -59,6 +63,7 @@ struct Index {
     this.readerOpenVersion++;
     this.readerViewModel.dispose();
     this.epubViewModel.dispose();
+    this.readingTimeViewModel.dispose();
     this.detailsOpenVersion++;
     this.detailsViewModel.close();
     this.loginController.close();
@@ -83,6 +88,7 @@ struct Index {
   }
 
   private foregroundChanged(): void {
+    appContainer.readingTime.setForeground(this.appInForeground);
     if (!this.appInForeground && this.readerVisible) {
       if (this.epubVisible) this.epubViewModel.flush();
       else this.readerViewModel.saveProgress();
@@ -115,6 +121,7 @@ struct Index {
     this.readerVisible = false;
     this.readerClosing = false;
     this.activeTab = 1;
+    this.readingTimeViewModel.load();
     this.bookshelfViewModel.load();
   }
 
@@ -310,7 +317,7 @@ struct Index {
               HomePage({ viewModel: this.homeViewModel, pageWidth: this.pageWidth, coverImages: appContainer.covers,
                 onOpenDetails: (book: Book) => this.openDetails(book) })
             } else {
-              BookshelfPage({ viewModel: this.bookshelfViewModel, pageWidth: this.pageWidth, coverImages: appContainer.covers,
+              BookshelfPage({ viewModel: this.bookshelfViewModel, readingTime: this.readingTimeViewModel, pageWidth: this.pageWidth, coverImages: appContainer.covers,
                 onOpenBook: (book: Book) => { this.openBook(book); },
                 onDragStateChange: (dragging: boolean) => { this.shelfDragging = dragging; } })
             }

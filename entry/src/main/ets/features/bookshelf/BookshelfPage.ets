@@ -1,4 +1,5 @@
 import { Book } from '../../domain/model/Book';
+import { ReadingTimeViewModel } from '../statistics/ReadingTimeViewModel';
 import { ShelfFilter, ShelfSort } from '../../domain/model/ShelfEntry';
 import { BookItem } from '../../shared/components/BookItem';
 import { BookItemRow, BookItemViewModel } from '../../shared/components/BookItemViewModel';
@@ -10,6 +11,7 @@ import { CoverImageRepository } from '../../domain/service/CoverImageRepository'
 
 @Component
 export struct BookshelfPage {
+  @ObjectLink readingTime: ReadingTimeViewModel;
   @ObjectLink viewModel: BookshelfViewModel;
   @Prop pageWidth: number = 1000;
   coverImages: CoverImageRepository | undefined = undefined;
@@ -181,8 +183,19 @@ export struct BookshelfPage {
     .margin({ bottom: 32 })
   }
 
+  @Builder
+  readingSummary() {
+    Column() {
+      Text(this.readingTime.label).fontSize(23).fontWeight(FontWeight.Medium).fontColor(ReaderTheme.INK)
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width('100%').height(112).justifyContent(FlexAlign.Center)
+    .padding({ left: 24, right: 24 }).backgroundColor(ReaderTheme.SURFACE)
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
+    Refresh({ refreshing: false, builder: (): void => { this.readingSummary(); } }) {
     Scroll() {
       Column({ space: 18 }) {
         Row({ space: 12 }) {
@@ -209,6 +222,14 @@ export struct BookshelfPage {
         .width('100%')
         .margin({ bottom: 8 })
         this.shelfToolbar()
+        if (this.readingTime.message) {
+          Row({ space: 12 }) {
+            Text(this.readingTime.message).fontSize(13).fontColor(ReaderTheme.DANGER).layoutWeight(1)
+            Button('重试统计', { type: ButtonType.Normal }).fontSize(13).fontColor(ReaderTheme.BLUE)
+              .backgroundColor(ReaderTheme.BLUE_TINT).borderRadius(10).enabled(!this.readingTime.busy)
+              .onClick(() => { this.readingTime.load(); })
+          }.width('100%')
+        }
         if (this.viewModel.message.length > 0) {
           Text(this.viewModel.message).fontSize(13).fontColor(ReaderTheme.BLUE).width('100%')
         }
@@ -237,6 +258,10 @@ export struct BookshelfPage {
     .width('100%')
     .height('100%')
     .scrollBar(BarState.Auto)
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+    }
+    .width('100%').height('100%').clip(true)
+    .refreshOffset(112).pullToRefresh(false).pullDownRatio(0.7)
       if (this.draggedBook) this.deleteTarget()
     }
     .width('100%').height('100%')
