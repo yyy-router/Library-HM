@@ -166,6 +166,18 @@ Issue #19 的 `tests/bookshelf.test.cjs` 使用 Node.js 自带 SQLite，在被�
 
 产物、数据库及其日志文件保持忽略，不纳入 Git。设备验收需检查：收藏后强制结束并重启应用仍保留书架；三个首页列表均显示已收藏且不能重复点击；详情收藏后返回首页更新而不跳动列表；退出账户保留本地收藏；分别检查横竖屏和亮暗主题。文件选择导入与真实文档阅读尚未实现。
 
+### Issue #38 阅读时长明细与总小时数
+
+2026-12-07，从 `main`（`e316e72`，已合并 PR #37）建立 `feat/reading-time-statistics`。书架顶部下拉显示“累计阅读 X.XX 小时”，松手收回，默认不占位；PDF 与 EPUB 共用本机计时器，文档就绪且应用处于前台时开始，后台、退出与渲染失败时暂停。原生使用 `systemDateTime.getUptime(ACTIVE)` 计算实际经过时长，墙钟只用于日期及起止时间；跨本地午夜拆分，墙钟跳变切段，不将跳变增加的时间计入阅读。
+
+SQLite 在既有 `bookshelf.db` 中增加 `reading_time_records`，事务升级到 schema 3，保留现有书架、进度与页书签。每条记录包含 UUID、年月日（`YYYY-MM-DD`）、书籍 ID/书名/作者/格式/书源及上游 ID、开始/结束时间与毫秒时长。统计明细不依赖书架行或删除触发器，退出账户和删除书籍不会抹去时长；当前没有单本时长或明细界面入口。每 15 秒保存当前记录的绝对快照，同 ID 重试不重复累计，旧快照不减少时长；存储失败保留待写明细并显示重试，读取失败显示不可用而不冒充零。正常后台与退出时补存；进程被强制终止可能丢失尚未落盘的区间。
+
+新增 18 项回归，验证前后台/重复事件、PDF/EPUB 切换与迟到 token、加载和渲染失败、跨日与时钟变化、未知提交重试、并发快照、小时格式、真实桌面 SQLite 的迁移回滚、重开恢复、删书保留、损坏与未来版本保护，以及原生时钟适配器。完整 `npm run ci` 在 Node.js 24.14.1 下通过：420 项测试、67 个逻辑源文件检查；官方 Lint 为 0 错误、3 条既有警告；ArkTS/ArkUI 编译与本地调试签名通过。日志位于被忽略的 `.local/ci/reading-time-ci.log`、`reading-time-targeted.log`、`reading-time-native-lint.log`、`reading-time-native-build.log`，Lint 报告为 `.local/ci/reports/reading-time-codelinter.json`。
+
+桌面 SQLite 合成样本保存 10000 条完整明细（20 本书、中文书名与作者，含两个额外索引）后，数据库新增 2072576 字节，约 2 MB、平均约 207 字节/条；不含既有书架、书籍文件及封面，也不代表真机 SQLite/WAL 的实际占用。功能阶段 HDC 未检测到设备；界面调整阶段检测到连接后，用户明确要求自行手动测试，本轮未安装新包或操作设备验收。尚未完成书架横竖屏亮暗布局、真实原生升级、前后台/锁屏计时、系统时间与时区变化、强杀及长期稳定性验收。人工操作应先核对默认隐藏、顶部下拉显示与松手收回，再分别阅读 PDF/EPUB 后返回书架下拉核对小时数与重开保持；后台停留不增加时长，删除一本书后总时长保留，旧数据库升级后书目/定位/书签完整。远端双门禁须以推送后的最新提交为准。
+
+顶部区域使用原生 `Refresh` 的自定义内容，关闭刷新触发，仅使用下拉位移和回弹；自定义区域以箭头 Builder 保留父组件状态，书架 Scroll 与列表标识保持稳定。统计错误和重试按钮位于常规内容区。相关 API 语义见[华为 Refresh 文档](https://developer.huawei.com/consumer/en/doc/harmonyos-references/ts-container-refresh/)。本轮 UI 修改后的完整 CI 仍为 420 项测试、67 个逻辑源文件检查通过，官方 Lint 为 0 错误、3 条既有警告，原生编译与调试签名通过；日志为 `.local/ci/reading-time-pull-ci.log`、`reading-time-pull-native-lint.log`、`reading-time-pull-native-build.log`，报告为 `.local/ci/reports/reading-time-pull-codelinter.json`。这些自动检查不代表下拉手势和短列表实际挂载已完成真机验收。
+
 ### Issue #36 PDF 底部工具栏
 
 2026-12-06，从已包含 PR #35 的 `main`（`3dba31f`）创建 `feat/pdf-toolbar-visibility`，增加阅读设置中的“显示底部工具栏”开关。按用户选择控制整块翻页、跳页与缩放区域，默认关闭，连续 PDF 与翻书视图共用；通过独立的 `pdf_show_toolbar` 阅读偏好记住本机选择，不影响 EPUB 翻页按钮、字号或 PDF 视图设置。
