@@ -37,7 +37,7 @@ function themeAbility(initialMode) {
     require:name=>{
       if(name==='@kit.AbilityKit')return {ConfigurationConstant:{ColorMode:colorModes},UIAbility:class {context={config};}};
       if(name==='@kit.PerformanceAnalysisKit')return {hilog:{error:()=>{throw new Error('unexpected page load error');}}};
-      return {initializeNativeStorage:()=>{}};
+      return {initializeNativeStorage:()=>{},setReadingForeground:active=>values.set('readingForeground',active)};
     }});
   return {ability:new module.exports.default(),config,values,colorModes};
 }
@@ -898,7 +898,7 @@ for(const choice of ['continue','return'])test(`last accepted page save failure 
   const Subject=componentMethods('pages/Index.ets',['closeReader','finishCloseReader']);
   const subject=new Subject();subject.readerViewModel=f.reader;subject.readerOpenVersion=0;
   subject.epubVisible=false;subject.epubViewModel={dispose(){}};
-  subject.readerClosing=false;subject.readerVisible=true;subject.bookshelfViewModel={load(){}};
+  subject.readerClosing=false;subject.readerVisible=true;subject.bookshelfViewModel={load(){}};subject.readingTimeViewModel={load(){}};
   let alert;subject.getUIContext=()=>({showAlertDialog:value=>{alert=value;}});
   f.driver.page(2);await turn();const closing=subject.closeReader();f.driver.page(3);
   first.resolve();await turn();assert.equal(alert,undefined);assert.equal(subject.readerVisible,true);

@@ -10,6 +10,7 @@ import { PdfBookLayout } from '../../domain/model/PdfBookLayout';
 import { AppError } from '../../core/error/AppError';
 import { PageBookmark } from '../../domain/model/PageBookmark';
 import { ReaderBookmarksViewModel } from './ReaderBookmarksViewModel';
+import { ReadingTimeService } from '../../domain/service/ReadingTimeTracker';
 
 @Observed
 export class ReaderViewModel {
@@ -50,12 +51,15 @@ export class ReaderViewModel {
   private closing: boolean = false;
   private closeRequested: boolean = false;
   private toolbarWrite: Promise<void> = Promise.resolve();
+  private readonly readingTime: ReadingTimeService | undefined;
+  private readingToken: number | undefined;
 
-  constructor(repository: BookshelfRepository, files?: BookFileStore, settings?: ReaderSettingsRepository) {
+  constructor(repository: BookshelfRepository, files?: BookFileStore, settings?: ReaderSettingsRepository, readingTime?: ReadingTimeService) {
     this.repository = repository;
     this.bookmarks = new ReaderBookmarksViewModel(repository);
     this.files = files;
     this.settings = settings;
+    this.readingTime = readingTime;
   }
 
   async open(book: Book): Promise<boolean> {
@@ -141,6 +145,7 @@ export class ReaderViewModel {
       this.pageCount = state.pageCount; this.pageIndex = state.pageIndex;
       this.zoom = Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : 1;
       this.progress = position.progress; this.ready = true;
+      this.readingToken = this.readingTime?.begin(this.book);
       this.saveProgress();
     } catch (error) {
       driver.close();
@@ -358,6 +363,8 @@ export class ReaderViewModel {
   }
   detach(driver: PdfReader): void { if (this.driver === driver) this.dispose(); }
   dispose(): void {
+    if (this.readingToken !== undefined) this.readingTime?.end(this.readingToken);
+    this.readingToken = undefined;
     this.saveProgress();
     this.bookmarks.close();
     this.version++; this.driver?.close(); this.driver = undefined;

@@ -130,7 +130,7 @@ test('bookmark database upgrade preserves schema 1 books and history and rolls b
   }finally{unchanged.close();}
   f.state.failSql='';const upgraded=f.createRepository();
   assert.equal((await upgraded.listBooks()).length,1);assert.equal((await upgraded.listHistory())[0].progress,0.5);
-  assert.equal(f.state.stores.at(-1).version,2);assert.equal((await upgraded.listPageBookmarks(selected.id)).length,0);
+  assert.equal(f.state.stores.at(-1).version,3);assert.equal((await upgraded.listPageBookmarks(selected.id)).length,0);
   await upgraded.savePageBookmark(selected.id,4,'升级后备注');
   f.close();assert.equal((await f.createRepository().listPageBookmarks(selected.id))[0].note,'升级后备注');
 });
@@ -400,7 +400,7 @@ test('database initialization retries safely and rolls back a partial schema wit
   await assert.rejects(shelf.listBooks(), { code: 'BOOKSHELF_STORAGE' });
   f.state.failSql = '';
   await shelf.addBook(book()); assert.equal((await shelf.listBooks()).length, 1);
-  assert.equal(f.state.stores.at(-1).version, 2);
+  assert.equal(f.state.stores.at(-1).version, 3);
 });
 
 test('unsupported schema and corrupt metadata are reported without clearing the database; result sets always close', async t => {
@@ -413,7 +413,7 @@ test('unsupported schema and corrupt metadata are reported without clearing the 
   db.prepare('UPDATE shelf_books SET metadata = ?').run('{broken');
   await assert.rejects(shelf.listBooks(), { code: 'BOOKSHELF_DATA' });
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM shelf_books').get().count, 1);
-  db.exec('PRAGMA user_version = 3'); f.close();
+  db.exec('PRAGMA user_version = 4'); f.close();
   await assert.rejects(f.createRepository().listBooks(), { code: 'BOOKSHELF_STORAGE' });
   const reopened = new DatabaseSync(f.filename);
   try { assert.equal(reopened.prepare('SELECT metadata FROM shelf_books').get().metadata, '{broken'); }

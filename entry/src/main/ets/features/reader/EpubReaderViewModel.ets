@@ -1,4 +1,5 @@
 import { Book, BookFormat } from '../../domain/model/Book';
+import { ReadingTimeService } from '../../domain/service/ReadingTimeTracker';
 import { LocalBookFile } from '../../domain/model/LocalBookFile';
 import { ReadingRecord } from '../../domain/model/ReadingRecord';
 import { EpubReadingPosition } from '../../domain/model/EpubReadingPosition';
@@ -48,9 +49,12 @@ export class EpubReaderViewModel {
   private readonly files?: BookFileStore;
   private readonly source?: EpubSource;
   private readonly settings?: ReaderSettingsRepository;
+  private readonly readingTime: ReadingTimeService | undefined;
+  private readingToken: number | undefined;
   constructor(repository: BookshelfRepository, files?: BookFileStore,
-    source?: EpubSource, settings?: ReaderSettingsRepository) {
+    source?: EpubSource, settings?: ReaderSettingsRepository, readingTime?: ReadingTimeService) {
     this.repository = repository; this.files = files; this.source = source; this.settings = settings;
+    this.readingTime = readingTime;
   }
 
   async open(book: Book): Promise<boolean> {
@@ -137,6 +141,7 @@ export class EpubReaderViewModel {
       this.message = this.saveFailed ? '阅读进度保存失败，请重试。已有记录已保留。' : '';
     }
     this.position = position; this.chapterIndex = index; this.pageIndex = position.pageIndex;
+    if (this.readingToken === undefined) this.readingToken = this.readingTime?.begin(this.book);
     this.chapterTitle = this.document.chapters[index].title || this.document.title || this.book.title;
     const weights = this.document.chapters.map((chapter) => Number.isFinite(chapter.size) && chapter.size > 0 ? chapter.size : 1);
     const before = weights.slice(0, index).reduce((sum: number, size: number) => sum + size, 0);
@@ -148,6 +153,7 @@ export class EpubReaderViewModel {
     const version = this.version, navigation = ++this.navigation;
     const restore = this.position;
     this.navigating = true;
+    this.pauseReadingTime();
     try {
       // 离开前采集实际位置，失败的目标章不能覆盖原章历史。
       const previous = await this.driver!.capture();
@@ -162,6 +168,7 @@ export class EpubReaderViewModel {
       if (version === this.version && navigation === this.navigation && !this.closing) {
         const message = error instanceof AppError ? error.message : '章节加载失败，请重试；原阅读进度已保留。';
         this.ready = false;
+        this.pauseReadingTime();
         if (restore) {
           try {
             const actual = await this.driver!.goTo(restore);
@@ -278,10 +285,12 @@ export class EpubReaderViewModel {
   reportRenderFailure(message: string): void {
     if (!this.prepared || this.closing) return;
     this.renderFailed = true; this.message = message;
+    this.pauseReadingTime();
   }
   retry(): void {
     if ((this.ready && !this.renderFailed) || this.busy || !this.prepared || this.closing || this.closeRequested || this.settingsSaving || this.navigating) return;
     this.ready = false; this.renderFailed = false;
+    this.pauseReadingTime();
     this.driver?.close(); this.driver = undefined;
     this.message = this.saveFailed ? '阅读进度保存失败，请重试。已有记录已保留。' : '';
     this.document?.close(); this.document = undefined;
@@ -289,9 +298,14 @@ export class EpubReaderViewModel {
   }
   detach(driver: EpubReader): void { if (driver === this.driver) this.dispose(); }
   dispose(): void {
+    this.pauseReadingTime();
     this.saveProgress(); this.version++; this.navigation++;
     this.driver?.close(); this.driver = undefined;
     this.document?.close(); this.document = undefined;
     this.prepared = false; this.ready = false; this.busy = false; this.navigating = false;
+  }
+  private pauseReadingTime(): void {
+    if (this.readingToken !== undefined) this.readingTime?.end(this.readingToken);
+    this.readingToken = undefined;
   }
 }

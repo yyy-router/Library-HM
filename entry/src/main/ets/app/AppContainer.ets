@@ -23,6 +23,8 @@ import { EapiBookDownloader } from '../data/remote/EapiBookDownloader';
 import { ReaderSettingsRepository } from '../domain/repository/ReaderSettingsRepository';
 import { MemoryReaderSettings } from '../data/local/MemoryReaderSettings';
 import { EpubSource } from '../domain/service/EpubReader';
+import { ReadingTimeTracker } from '../domain/service/ReadingTimeTracker';
+import { MemoryReadingTimeRepository } from '../data/local/MemoryReadingTimeRepository';
 
 // 应用级装配入口：后续只在这里替换真实网络、文件与持久化实现。
 export class AppContainer {
@@ -38,11 +40,13 @@ export class AppContainer {
   readonly files: BookFileStore | undefined;
   readonly readerSettings: ReaderSettingsRepository;
   readonly epub: EpubSource | undefined;
+  readonly readingTime: ReadingTimeTracker;
 
   constructor(transport: HttpTransport = new UnconfiguredHttpTransport(), baseUrl: string = AppConfig.API_BASE_URL,
     vault: SessionVault = new MemorySessionVault(), imageEncoder?: ImageSourceEncoder,
     bookshelf: BookshelfRepository = new MemoryBookshelfRepository(), files?: BookFileStore,
-    readerSettings: ReaderSettingsRepository = new MemoryReaderSettings(), epub?: EpubSource, apiTransport?: HttpTransport) {
+    readerSettings: ReaderSettingsRepository = new MemoryReaderSettings(), epub?: EpubSource, apiTransport?: HttpTransport,
+    readingTime: ReadingTimeTracker = new ReadingTimeTracker(new MemoryReadingTimeRepository())) {
     const origin = BookSourceIdentity.normalize(baseUrl);
     const origins = BookSourceIdentity.forOrigin(origin) === BookSourceIdentity.ZLIBRARY ?
       [origin, ...AppConfig.apiOrigins().filter((candidate: string) => candidate !== origin)] : [origin];
@@ -55,6 +59,7 @@ export class AppContainer {
     this.files = files;
     this.readerSettings = readerSettings;
     this.epub = epub;
+    this.readingTime = readingTime;
     const fileConfig = new HttpConfig();
     fileConfig.headers = { 'accept': 'application/pdf,application/epub+zip,application/octet-stream', 'accept-encoding': 'identity' };
     this.downloader = files ? new EapiBookDownloader(this.api, new HttpClient(transport, fileConfig), files) : new UnavailableBookDownloader();

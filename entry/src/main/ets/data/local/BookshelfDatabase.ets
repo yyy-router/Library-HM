@@ -22,5 +22,12 @@ export const BOOKSHELF_SCHEMA: string[] = [
   BOOKSHELF_DELETE_HISTORY,
   'CREATE TABLE IF NOT EXISTS page_bookmarks (book_id TEXT NOT NULL, page_index INTEGER NOT NULL CHECK(page_index >= 0), ' +
     'note TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(book_id, page_index))',
-  BOOKSHELF_DELETE_BOOKMARKS
+  BOOKSHELF_DELETE_BOOKMARKS,
+  // 阅读时长明细独立保留，不建立会随书架删除而清理的外键或触发器。
+  'CREATE TABLE IF NOT EXISTS reading_time_records (record_id TEXT PRIMARY KEY NOT NULL, reading_date TEXT NOT NULL, ' +
+    'book_id TEXT NOT NULL, title TEXT NOT NULL, author TEXT NOT NULL, format TEXT NOT NULL, source_id TEXT NOT NULL, ' +
+    'source_book_id TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL, ' +
+    'duration_ms INTEGER NOT NULL CHECK(duration_ms > 0))',
+  'CREATE INDEX IF NOT EXISTS reading_time_date ON reading_time_records(reading_date, started_at)',
+  'CREATE INDEX IF NOT EXISTS reading_time_book ON reading_time_records(book_id, reading_date)'
 ];
