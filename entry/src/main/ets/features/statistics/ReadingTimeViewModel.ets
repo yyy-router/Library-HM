@@ -12,7 +12,7 @@ export class ReadingTimeViewModel {
     if (this.busy) return;
     if (!this.unsubscribe) this.unsubscribe = this.tracker.subscribe(() => { this.refresh(); });
     this.busy = true;
-    try { await this.tracker.flush(); }
+    try { await this.tracker.retry(); }
     finally { this.busy = false; this.refresh(); }
   }
   private refresh(): void {

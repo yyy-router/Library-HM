@@ -31,6 +31,17 @@ function fixture(t,repository=new MemoryReadingTimeRepository()){
  t.after(async()=>{tracker.setForeground(false);await tracker.flush();});
  return{state,clock,tracker,repository,advance};
 }
+async function epubFixture(t){
+ const f=fixture(t),selected=book('epub',BookFormat.EPUB),shelf=new MemoryBookshelfRepository([selected]);
+ const first=new EpubReadingPosition('one','0=0#0;@;0',0.1,0),second=new EpubReadingPosition('two','0=0#0;@;0',0.1,0);
+ const document={title:'Synthetic',chapters:[new EpubChapter('one','One',100),new EpubChapter('two','Two',100)],toc:[],close(){}};
+ const driver={async initialize(){},async open(document,anchor,font,changed){this.changed=changed;return first;},
+  capture:async()=>first,async goTo(){return second;},close(){}};
+ const model=new EpubReaderViewModel(shelf,{verify:async()=>true},{open:async()=>document},undefined,f.tracker);
+ f.tracker.setForeground(true);assert.equal(await model.open(selected),true);await model.attach(driver);assert.equal(model.ready,true);
+ t.after(()=>model.dispose());
+ return{...f,model,driver,first,second,shelf,selected};
+}
 function nativeModule(relative,kits,extra={}){
  const source=fs.readFileSync(path.join('entry/src/main/ets',relative),'utf8');
  const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
@@ -103,9 +114,60 @@ test('wall-clock jumps split segments without manufacturing extra reading hours'
  assert.ok((await f.repository.listRecords()).every(record=>record.endedAt>=record.startedAt));
 });
 
+test('small wall-clock corrections split overlapping intervals without dropping monotonic time',async t=>{
+ for(const correction of [1,500,1000]){
+  const f=fixture(t),started=f.state.wall;f.tracker.setForeground(true);f.tracker.begin(book());
+  f.advance(100,100-correction);await f.tracker.flush();f.advance(100);await f.tracker.flush();
+  const records=await f.repository.listRecords();assert.equal(records.length,2);
+  assert.deepEqual(records.map(record=>[record.startedAt,record.endedAt,record.durationMs]),
+   [[started,started+100,100],[started+100-correction,started+200-correction,100]]);
+  assert.equal(f.tracker.totalMs,200);assert.equal(await f.repository.getTotalMs(),200);assert.equal(f.tracker.clockFailed,false);
+  f.advance(100);await f.tracker.flush();const next=await f.repository.listRecords();
+  assert.equal(next.length,2);assert.equal(next[1].id,records[1].id);assert.equal(next[1].durationMs,200);
+  assert.equal(f.tracker.totalMs,300);assert.equal(await f.repository.getTotalMs(),300);
+ }
+});
+
 test('a backwards monotonic sample cannot subtract duration or charge its backwards interval',async t=>{
  const f=fixture(t);f.tracker.setForeground(true);f.tracker.begin(book());f.advance(10000);await f.tracker.flush();
  f.state.mono-=5000;await f.tracker.flush();f.advance(6000);await f.tracker.flush();assert.equal(f.tracker.totalMs,16000);
+});
+
+test('clock retry after closing a reader validates recovery without starting or backfilling reading time',async t=>{
+ const f=fixture(t),model=new ReadingTimeViewModel(f.tracker),now=f.clock.now;let failure=true,invalid=false;
+ f.clock.now=()=>{if(failure)throw new Error('synthetic clock error');return invalid?NaN:now();};
+ f.tracker.setForeground(true);const token=f.tracker.begin(book());f.advance(10000);f.tracker.end(token);await f.tracker.flush();
+ await model.load();assert.equal(f.tracker.clockFailed,true);assert.match(model.message,/计时暂不可用/);
+ failure=false;invalid=true;await model.load();assert.equal(f.tracker.clockFailed,true);assert.equal(f.state.callbacks.size,0);
+ invalid=false;await model.load();assert.equal(f.tracker.clockFailed,false);assert.equal(model.message,'');
+ assert.equal(f.state.callbacks.size,0);assert.equal(f.tracker.totalMs,0);assert.deepEqual(await f.repository.listRecords(),[]);
+ f.advance(60000);await model.load();assert.equal(f.tracker.totalMs,0);assert.equal(f.state.callbacks.size,0);
+ const resumed=f.tracker.begin(book());f.advance(1000);f.tracker.end(resumed);await model.load();
+ assert.equal(f.tracker.totalMs,1000);assert.equal(await f.repository.getTotalMs(),1000);model.dispose();
+});
+
+test('clock retry in the background leaves a retained reader paused until foreground resumes',async t=>{
+ const f=fixture(t),model=new ReadingTimeViewModel(f.tracker),wallNow=f.clock.wallNow;let failure=false;
+ f.clock.wallNow=()=>{if(failure)throw new Error('synthetic clock error');return wallNow();};
+ f.tracker.setForeground(true);const token=f.tracker.begin(book());f.advance(10000);await f.tracker.flush();
+ failure=true;f.tracker.setForeground(false);await f.tracker.flush();assert.equal(f.tracker.clockFailed,true);
+ failure=false;await model.load();assert.equal(f.tracker.clockFailed,false);assert.equal(f.state.callbacks.size,0);
+ f.advance(60000);await model.load();assert.equal(f.tracker.totalMs,10000);
+ f.tracker.setForeground(true);f.advance(1000);f.tracker.end(token);await model.load();
+ assert.equal(f.tracker.totalMs,11000);assert.equal(await f.repository.getTotalMs(),11000);model.dispose();
+});
+
+test('recovering an idle clock still retries pending persistence and keeps save errors actionable',async t=>{
+ const repository=new MemoryReadingTimeRepository(),save=repository.save.bind(repository);let saveFailure=true,clockFailure=false;
+ repository.save=async record=>{if(saveFailure)throw new Error('synthetic save error');await save(record);};
+ const f=fixture(t,repository),model=new ReadingTimeViewModel(f.tracker),now=f.clock.now;
+ f.clock.now=()=>{if(clockFailure)throw new Error('synthetic clock error');return now();};
+ f.tracker.setForeground(true);const token=f.tracker.begin(book());f.advance(10000);await f.tracker.flush();
+ clockFailure=true;await f.tracker.flush();f.tracker.end(token);await f.tracker.flush();assert.equal(f.tracker.clockFailed,true);
+ clockFailure=false;await model.load();assert.equal(f.tracker.clockFailed,false);assert.equal(f.tracker.saveFailed,true);
+ assert.match(model.message,/尚未保存/);assert.equal(f.tracker.unsavedCount,1);assert.equal(f.tracker.totalMs,10000);
+ saveFailure=false;await model.load();assert.equal(model.message,'');assert.equal(f.tracker.unsavedCount,0);
+ assert.equal(await repository.getTotalMs(),10000);assert.equal(f.state.callbacks.size,0);model.dispose();
 });
 
 test('failed initial reads retain pending records and show unavailable rather than a false zero',async t=>{
@@ -207,6 +269,35 @@ test('EPUB counting excludes parsing and rendering failures, and resumes after a
  f.advance(10000);model.reportRenderFailure('render failed');f.advance(30000);await f.tracker.flush();assert.equal(f.tracker.totalMs,10000);
  driver.changed(position);f.advance(20000);model.dispose();await f.tracker.flush();assert.equal(f.tracker.totalMs,30000);
  assert.ok((await f.repository.listRecords()).every(record=>record.format===BookFormat.EPUB));
+});
+
+test('EPUB navigation saves its old position without counting the wait for a rendered target page',async t=>{
+ const f=await epubFixture(t),target=gate();f.driver.goTo=()=>target.promise;
+ f.advance(10000);const navigation=f.model.navigate(f.second.path);await tick();assert.equal(f.model.navigating,true);
+ f.advance(30000);await f.tracker.flush();assert.equal(f.tracker.totalMs,10000);
+ assert.equal((await f.shelf.getReadingRecord(f.selected.id)).locator,f.first.locator);
+ target.resolve(f.second);assert.equal(await navigation,true);f.advance(5000);f.model.dispose();await f.tracker.flush();
+ assert.equal(f.tracker.totalMs,15000);assert.equal(await f.repository.getTotalMs(),15000);
+ assert.equal((await f.shelf.getReadingRecord(f.selected.id)).locator,f.second.locator);
+});
+
+test('EPUB failed navigation resumes timing only after the original page is rendered again',async t=>{
+ const f=await epubFixture(t),restore=gate();let calls=0;
+ f.driver.goTo=async()=>{if(++calls===1)throw new Error('synthetic navigation failure');return restore.promise;};
+ f.advance(10000);const navigation=f.model.navigate(f.second.path);await tick();assert.equal(calls,2);assert.equal(f.model.ready,false);
+ f.advance(30000);await f.tracker.flush();assert.equal(f.tracker.totalMs,10000);
+ restore.resolve(f.first);assert.equal(await navigation,false);assert.equal(f.model.ready,true);
+ f.advance(5000);f.model.dispose();await f.tracker.flush();assert.equal(f.tracker.totalMs,15000);
+});
+
+test('EPUB background captures preserve rendering failures and cannot resume timing without a shown page',async t=>{
+ const f=await epubFixture(t);f.advance(10000);f.model.reportRenderFailure('synthetic rendering failure');
+ f.tracker.setForeground(false);assert.equal(await f.model.flush(),true);
+ assert.equal(f.model.renderFailed,true);assert.equal(f.model.message,'synthetic rendering failure');
+ assert.equal((await f.shelf.getReadingRecord(f.selected.id)).locator,f.first.locator);
+ f.tracker.setForeground(true);f.advance(30000);await f.tracker.flush();assert.equal(f.tracker.totalMs,10000);
+ f.driver.changed(f.first);assert.equal(f.model.renderFailed,false);assert.equal(f.model.message,'');
+ f.advance(5000);f.model.dispose();await f.tracker.flush();assert.equal(f.tracker.totalMs,15000);
 });
 
 test('sample reading-time storage size remains small while keeping all 10000 historical records',async t=>{

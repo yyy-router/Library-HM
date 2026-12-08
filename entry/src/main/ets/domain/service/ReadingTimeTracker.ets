@@ -106,7 +106,7 @@ export class ReadingTimeTracker implements ReadingTimeService {
         const elapsed = Math.min(remaining, midnight.getTime() - cursor);
         if (!(elapsed > 0) || !Number.isSafeInteger(this.totalMs + elapsed)) throw new Error('Invalid clock range');
         const date = this.dateKey(cursor);
-        const record = this.record?.date === date ? this.record.extend(cursor + elapsed, elapsed) :
+        const record = this.record?.date === date && cursor >= this.record.endedAt ? this.record.extend(cursor + elapsed, elapsed) :
           ReadingTimeRecord.begin(this.clock.newId(), date, this.book, cursor, elapsed);
         if (!record.isValid()) throw new Error('Invalid reading record');
         this.record = record; this.pending.set(record.id, record); this.addedMs += elapsed;
@@ -117,6 +117,17 @@ export class ReadingTimeTracker implements ReadingTimeService {
       if (shifted) this.record = undefined;
     } catch { this.clockFailed = true; this.lastMono = -1; this.lastWall = -1; this.record = undefined; }
     this.emit();
+  }
+  retry(): Promise<void> {
+    if (this.clockFailed && (!this.foreground || !this.book)) {
+      // 空闲时只探测时钟，不建立计时基线或启动定时器。
+      try {
+        const mono = this.clock.now(), wall = this.clock.wallNow();
+        this.clockFailed = !Number.isSafeInteger(mono) || mono < 0 || !Number.isSafeInteger(wall) || wall < 0;
+      } catch { this.clockFailed = true; }
+      this.emit();
+    }
+    return this.flush();
   }
   flush(): Promise<void> {
     this.sample();

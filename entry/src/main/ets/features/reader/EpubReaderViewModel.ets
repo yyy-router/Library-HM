@@ -123,25 +123,25 @@ export class EpubReaderViewModel {
         new EpubReadingPosition(document.chapters[0].path);
       const actual = await driver.open(this.document, this.position, this.fontSize,
         (position: EpubReadingPosition) => {
-          if (version === this.version && driver === this.driver && !this.navigating) this.accept(position);
+          if (version === this.version && driver === this.driver && !this.navigating) this.accept(position, true);
         });
       if (version !== this.version || driver !== this.driver || this.closing) return;
-      this.ready = true; this.accept(actual);
+      this.ready = true; this.accept(actual, true);
     } catch (error) {
       if (document && document !== this.document) document.close();
       if (version === this.version && driver === this.driver) this.message = error instanceof AppError ? error.message : '正文排版失败，请重新打开。';
     } finally { if (version === this.version && driver === this.driver) this.busy = false; }
   }
-  private accept(position: EpubReadingPosition): void {
+  private accept(position: EpubReadingPosition, rendered: boolean): void {
     if (!this.ready || this.closing || !position.isValid() || !this.document) return;
     const index = this.document.chapters.findIndex((chapter) => chapter.path === position.path);
     if (index < 0) return;
-    if (this.renderFailed) {
+    if (rendered && this.renderFailed) {
       this.renderFailed = false;
       this.message = this.saveFailed ? '阅读进度保存失败，请重试。已有记录已保留。' : '';
     }
     this.position = position; this.chapterIndex = index; this.pageIndex = position.pageIndex;
-    if (this.readingToken === undefined) this.readingToken = this.readingTime?.begin(this.book);
+    if (rendered && this.readingToken === undefined) this.readingToken = this.readingTime?.begin(this.book);
     this.chapterTitle = this.document.chapters[index].title || this.document.title || this.book.title;
     const weights = this.document.chapters.map((chapter) => Number.isFinite(chapter.size) && chapter.size > 0 ? chapter.size : 1);
     const before = weights.slice(0, index).reduce((sum: number, size: number) => sum + size, 0);
@@ -158,10 +158,10 @@ export class EpubReaderViewModel {
       // 离开前采集实际位置，失败的目标章不能覆盖原章历史。
       const previous = await this.driver!.capture();
       if (version !== this.version || navigation !== this.navigation || this.closing) return false;
-      if (previous) this.accept(previous);
+      if (previous) this.accept(previous, false);
       const actual = await this.driver!.goTo(new EpubReadingPosition(path, domPos));
       if (version !== this.version || navigation !== this.navigation || this.closing || !actual) return false;
-      this.accept(actual);
+      this.accept(actual, true);
       if (!this.saveFailed) this.message = '';
       return true;
     } catch (error) {
@@ -172,7 +172,7 @@ export class EpubReaderViewModel {
         if (restore) {
           try {
             const actual = await this.driver!.goTo(restore);
-            if (actual && version === this.version && navigation === this.navigation && !this.closing) { this.ready = true; this.accept(actual); }
+            if (actual && version === this.version && navigation === this.navigation && !this.closing) { this.ready = true; this.accept(actual, true); }
           } catch { /* 原章节也不可显示时保留重开入口。 */ }
         }
         if (version === this.version && navigation === this.navigation) this.message = message;
@@ -202,7 +202,7 @@ export class EpubReaderViewModel {
       if (version !== this.version || this.closing) return;
       if (!position) throw new AppError('EPUB_LAYOUT', '字号调整尚未完成，请重试。');
       this.fontSize = size;
-      this.accept(position);
+      this.accept(position, true);
       await this.persistFontSize(size, version);
     } catch { if (version === this.version) this.settingsMessage = '字号调整失败，请重试。'; }
   }
@@ -270,7 +270,8 @@ export class EpubReaderViewModel {
       try {
         const position = await driver.capture();
         if (version !== this.version) return false;
-        if (position) this.accept(position);
+        // capture 可能仅返回 SDK 保留的旧位置，不能作为页面已重新显示的依据。
+        if (position) this.accept(position, false);
         else if (!this.navigating) captureFailed = true;
       } catch { if (!this.navigating) captureFailed = true; }
     }
