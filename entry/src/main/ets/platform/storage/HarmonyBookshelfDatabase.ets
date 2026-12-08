@@ -54,12 +54,12 @@ export class HarmonyBookshelfDatabase implements BookshelfDatabase {
     let store: relationalStore.RdbStore | undefined = undefined;
     try {
       store = await relationalStore.getRdbStore(context, config);
-      if (store.version > 2) throw new Error('Unsupported database version');
-      if (store.version < 2) {
+      if (store.version > 3) throw new Error('Unsupported database version');
+      if (store.version < 3) {
         store.beginTransaction();
         try {
           for (const sql of BOOKSHELF_SCHEMA) await store.executeSql(sql);
-          store.version = 2;
+          store.version = 3;
           store.commit();
         } catch { store.rollBack(); throw new Error('Database initialization failed'); }
       } else {

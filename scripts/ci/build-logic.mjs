@@ -25,7 +25,9 @@ for (const file of await walk(sourceRoot)) {
   await mkdir(path.dirname(destination), { recursive: true });
   await writeFile(destination, source); count++;
 }
-await writeFile(path.join(output, 'src/arkui-test-globals.d.ts'), 'declare const Observed: ClassDecorator;\n');
+await writeFile(path.join(output, 'src/arkui-test-globals.d.ts'), 'declare const Observed: ClassDecorator;\n' +
+  'declare function setInterval(callback: () => void, milliseconds: number): number;\n' +
+  'declare function clearInterval(id: number): void;\n');
 const loaded = ts.readConfigFile(path.join(root, 'tsconfig.ci.json'), ts.sys.readFile);
 if (loaded.error) throw new Error(ts.flattenDiagnosticMessageText(loaded.error.messageText, '\n'));
 const parsed = ts.parseJsonConfigFileContent(loaded.config, ts.sys, root);

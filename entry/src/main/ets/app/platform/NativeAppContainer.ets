@@ -10,6 +10,9 @@ import { PersistentBookshelfRepository } from '../../data/local/PersistentBooksh
 import { HarmonyBookFileStore } from '../../platform/storage/HarmonyBookFileStore';
 import { HarmonyReaderSettings } from '../../platform/storage/HarmonyReaderSettings';
 import { HarmonyReaderKitSource } from '../../platform/reader/HarmonyReaderKitSource';
+import { PersistentReadingTimeRepository } from '../../data/local/PersistentReadingTimeRepository';
+import { ReadingTimeTracker } from '../../domain/service/ReadingTimeTracker';
+import { HarmonyReadingClock } from '../../platform/time/HarmonyReadingClock';
 
 const bookshelfDatabase: HarmonyBookshelfDatabase = new HarmonyBookshelfDatabase();
 const bookFiles: HarmonyBookFileStore = new HarmonyBookFileStore();
@@ -22,4 +25,6 @@ export function initializeNativeStorage(context: common.Context): void {
 
 export const appContainer: AppContainer = new AppContainer(new HarmonyHttpTransport(), AppConfig.API_BASE_URL,
   new AssetSessionVault(), new HarmonyImageSourceEncoder(), new PersistentBookshelfRepository(bookshelfDatabase), bookFiles, readerSettings, epubSource,
-  new HarmonyApiHttpTransport());
+  new HarmonyApiHttpTransport(), new ReadingTimeTracker(new PersistentReadingTimeRepository(bookshelfDatabase), new HarmonyReadingClock()));
+
+export function setReadingForeground(active: boolean): void { appContainer.readingTime.setForeground(active); }
