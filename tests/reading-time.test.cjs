@@ -229,7 +229,7 @@ test('SQLite reading-time migration is atomic and preserves schema 2 books, prog
   assert.equal(check.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='reading_time_records'").get().n,0);}finally{check.close();}
  f.state.failSql='';const migrated=f.open();assert.equal(await new PersistentReadingTimeRepository(migrated).getTotalMs(),0);
  const original=new PersistentBookshelfRepository(migrated);assert.equal((await original.getReadingRecord(selected.id)).locator,'pdf:v1:4:10');
- assert.equal((await original.listPageBookmarks(selected.id))[0].note,'retain this note');assert.equal(f.state.stores.at(-1).version,3);
+ assert.equal((await original.listPageBookmarks(selected.id))[0].note,'retain this note');assert.equal(f.state.stores.at(-1).version,4);
 });
 
 test('corrupt reading durations and future schemas report errors without clearing historical rows',async t=>{
@@ -238,7 +238,7 @@ test('corrupt reading durations and future schemas report errors without clearin
  const sql=f.state.stores[0].db;sql.prepare('UPDATE reading_time_records SET duration_ms = ?').run('corrupt');
  await assert.rejects(repository.getTotalMs(),{code:'READING_TIME_STORAGE'});await assert.rejects(repository.listRecords(),{code:'READING_TIME_STORAGE'});
  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM reading_time_records').get().n,1);
- sql.exec('PRAGMA user_version = 4');f.close();await assert.rejects(new PersistentReadingTimeRepository(f.open()).getTotalMs(),{code:'BOOKSHELF_STORAGE'});
+ sql.exec('PRAGMA user_version = 5');f.close();await assert.rejects(new PersistentReadingTimeRepository(f.open()).getTotalMs(),{code:'BOOKSHELF_STORAGE'});
  const check=new DatabaseSync(f.filename);try{assert.equal(check.prepare('SELECT COUNT(*) AS n FROM reading_time_records').get().n,1);}finally{check.close();}
 });
 

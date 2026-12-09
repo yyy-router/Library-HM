@@ -270,19 +270,16 @@ export class BookshelfViewModel {
     const present = new Set<string>(this.books.map((book: Book) => book.id));
     this.items.forEach((_item: BookItemViewModel, id: string) => { if (!present.has(id)) this.items.delete(id); });
     this.readingCount = all.filter((entry: ShelfEntry) => entry.progress > 0 && entry.progress < 1).length;
-    const recent = all.filter((entry: ShelfEntry) => entry.updatedAt > 0)
-      .sort((left: ShelfEntry, right: ShelfEntry) => right.updatedAt - left.updatedAt);
-    this.lastReadBookId = recent.length > 0 ? recent[0].book.id : '';
+    this.lastReadBookId = this.history.find((record: ReadingRecord) => present.has(record.book.id))?.book.id ?? '';
     const query = this.query.trim().toLowerCase();
-    this.entries = all.filter((entry: ShelfEntry) => {
+    const entries = all.filter((entry: ShelfEntry) => {
       const matches = `${entry.book.title} ${entry.book.author}`.toLowerCase().includes(query);
       return matches && (this.filter === ShelfFilter.All ||
         (this.filter === ShelfFilter.Reading && entry.progress > 0 && entry.progress < 1) ||
         (this.filter === ShelfFilter.Finished && entry.progress === 1));
-    }).sort((left: ShelfEntry, right: ShelfEntry) => {
-      if (this.sort === ShelfSort.Title) return left.book.title.localeCompare(right.book.title, 'zh-CN');
-      if (this.sort === ShelfSort.Progress) return right.progress - left.progress;
-      return right.updatedAt - left.updatedAt;
     });
+    if (this.sort === ShelfSort.Title) entries.sort((left: ShelfEntry, right: ShelfEntry) => left.book.title.localeCompare(right.book.title, 'zh-CN'));
+    else if (this.sort === ShelfSort.Progress) entries.sort((left: ShelfEntry, right: ShelfEntry) => right.progress - left.progress);
+    this.entries = entries;
   }
 }

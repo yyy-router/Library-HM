@@ -13,6 +13,7 @@ export class MemoryBookshelfRepository implements BookshelfRepository {
   constructor(books: Book[] = [], history: ReadingRecord[] = []) {
     this.books = books.slice();
     history.forEach((record: ReadingRecord) => this.history.set(record.book.id, record));
+    this.books.sort((a: Book, b: Book) => (this.history.get(b.id)?.updatedAt ?? 0) - (this.history.get(a.id)?.updatedAt ?? 0));
   }
   async listBooks(): Promise<Book[]> { return this.books.slice(); }
   async addBook(book: Book): Promise<void> {
@@ -27,7 +28,9 @@ export class MemoryBookshelfRepository implements BookshelfRepository {
     return enriched;
   }
   async listHistory(): Promise<ReadingRecord[]> {
-    return Array.from(this.history.values()).sort((a: ReadingRecord, b: ReadingRecord) => b.updatedAt - a.updatedAt);
+    const records: ReadingRecord[] = [];
+    this.books.forEach((book: Book) => { const record = this.history.get(book.id); if (record) records.push(record); });
+    return records;
   }
   async saveLocalFile(bookId: string, file: LocalBookFile): Promise<Book> {
     const book = this.books.find((item: Book) => item.id === bookId);
@@ -45,10 +48,12 @@ export class MemoryBookshelfRepository implements BookshelfRepository {
     return book;
   }
   async saveReadingRecord(record: ReadingRecord): Promise<void> {
-    if (!this.books.some((item: Book) => item.id === record.book.id)) {
+    const book = this.books.find((item: Book) => item.id === record.book.id);
+    if (!book) {
       throw new AppError('INVALID_READING_RECORD', '书籍已从书架移除，无法保存阅读进度。');
     }
     this.history.set(record.book.id, record);
+    this.books = [book, ...this.books.filter((item: Book) => item.id !== book.id)];
   }
 
   async listPageBookmarks(bookId: string): Promise<PageBookmark[]> { return (this.pageBookmarks.get(bookId) ?? []).slice(); }

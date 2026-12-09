@@ -652,7 +652,7 @@ test('reader failure results distinguish missing files from history errors and i
   assert.equal(reader.book.id,'new-book'); assert.equal(reader.message,'');
 });
 
-test('download progress and terminal states preserve row keys and card identity while publishing current values', async t => {
+test('download changes preserve row keys and card identity while later reading reorders the existing cards', async t => {
   let now = 1000; t.mock.method(Date, 'now', () => now);
   const transfer = deferred(), registration = deferred(), saving = deferred(); let report;
   const f = shelfFixture({ download: async (_book, progress) => { report = progress; return transfer.promise; } });
@@ -683,7 +683,8 @@ test('download progress and terminal states preserve row keys and card identity 
   assert.deepEqual(f.shelf.rows(3).map(row => row.id), rowKeys);
   await f.repository.saveReadingRecord(new ReadingRecord(item.book, 0.7, 'epubcfi(/6/4)', 200));
   await f.shelf.load(); assert.equal(f.shelf.itemFor(f.original.id), item); assert.equal(item.progress, 0.7);
-  assert.deepEqual(f.shelf.rows(3).map(row => row.id), rowKeys);
+  assert.deepEqual(f.shelf.rows(3).map(row => row.id), [JSON.stringify([f.original.id,other.id])]);
+  assert.deepEqual(f.shelf.cardRows(3)[0].items, [item,sibling]);
 });
 
 test('cancel/retry, regrouping and metadata reload keep live card state without freezing stable-key nodes', async () => {
