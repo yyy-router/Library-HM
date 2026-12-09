@@ -40,6 +40,7 @@ export class ReaderViewModel {
   private prepared: boolean = false;
   private initialPage: number = 0;
   private savedLocator: string = '';
+  private visitSaved: boolean = false;
   private saveRevision: number = 0;
   private readonly latestSaves: Map<string, number> = new Map<string, number>();
   private writes: Promise<void> = Promise.resolve();
@@ -70,6 +71,7 @@ export class ReaderViewModel {
     this.book = book;
     this.progress = 0; this.pageCount = 0; this.pageIndex = 0; this.zoom = 1;
     this.initialPage = 0; this.savedLocator = ''; this.message = ''; this.saveFailed = false;
+    this.visitSaved = false;
     this.invalidLocalFile = undefined;
     this.settingsSaving = false; this.settingsMessage = '';
     this.showToolbar = false; this.toolbarSettingsMessage = '';
@@ -301,7 +303,7 @@ export class ReaderViewModel {
   async saveProgress(): Promise<void> {
     const position = new PdfReadingPosition(this.pageIndex, this.pageCount);
     if (!this.ready || !this.book.hasLocalFile() || !position.isValid()) return this.writes;
-    if (this.savedLocator === position.locator && !this.latestSaves.has(this.book.id)) {
+    if (this.visitSaved && this.savedLocator === position.locator && !this.latestSaves.has(this.book.id)) {
       this.clearSaveFailure();
       return this.writes;
     }
@@ -314,6 +316,7 @@ export class ReaderViewModel {
       try {
         await this.repository.saveReadingRecord(record);
         if (version === this.version) {
+          this.visitSaved = true;
           this.savedLocator = record.locator;
           if (revision === this.saveRevision) {
             this.clearSaveFailure();

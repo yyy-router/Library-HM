@@ -40,6 +40,7 @@ export class EpubReaderViewModel {
   private closeRequested: boolean = false;
   private prepared: boolean = false;
   private savedLocator: string = '';
+  private visitSaved: boolean = false;
   private savedProgress: number = -1;
   private revision: number = 0;
   private readonly latestSaves: Map<string, number> = new Map<string, number>();
@@ -64,6 +65,7 @@ export class EpubReaderViewModel {
     this.renderFailed = false; this.fontSaveFailed = false;
     this.progress = 0; this.chapterIndex = 0; this.pageIndex = 0; this.chapterCount = 0; this.chapterTitle = ''; this.toc = [];
     this.position = undefined; this.savedLocator = ''; this.savedProgress = -1; this.invalidLocalFile = undefined;
+    this.visitSaved = false;
     this.settingsMessage = ''; this.fontSize = 20; this.showPageButtons = false; this.settingsSaving = false;
     if (!book.hasLocalFile() || (book.localFile!.format || book.format) !== BookFormat.EPUB) {
       this.message = '这本书没有可用的 EPUB 本地文件，请先在书架下载。'; return false;
@@ -239,7 +241,7 @@ export class EpubReaderViewModel {
   }
   async saveProgress(): Promise<void> {
     if (!this.ready || !this.position?.isValid()) return this.writes;
-    if (this.savedLocator === this.position.locator && this.savedProgress === this.progress && !this.latestSaves.has(this.book.id)) { this.clearSaveError(); return this.writes; }
+    if (this.visitSaved && this.savedLocator === this.position.locator && this.savedProgress === this.progress && !this.latestSaves.has(this.book.id)) { this.clearSaveError(); return this.writes; }
     const version = this.version, revision = ++this.revision;
     const record = new ReadingRecord(this.book, this.progress, this.position.locator, Date.now());
     this.latestSaves.set(record.book.id, revision);
@@ -247,7 +249,7 @@ export class EpubReaderViewModel {
       if (this.latestSaves.get(record.book.id) !== revision) return;
       try {
         await this.repository.saveReadingRecord(record);
-        if (version === this.version) { this.savedLocator = record.locator; this.savedProgress = record.progress; if (revision === this.revision) this.clearSaveError(); }
+        if (version === this.version) { this.visitSaved = true; this.savedLocator = record.locator; this.savedProgress = record.progress; if (revision === this.revision) this.clearSaveError(); }
       } catch {
         if (version === this.version && revision === this.revision) { this.saveFailed = true; this.message = '阅读进度保存失败，请重试。已有记录已保留。'; }
       } finally { if (this.latestSaves.get(record.book.id) === revision) this.latestSaves.delete(record.book.id); }

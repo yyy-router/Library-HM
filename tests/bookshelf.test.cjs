@@ -23,6 +23,10 @@ const { ReadingRecord } = load('domain/model/ReadingRecord.js');
 const { ReaderViewModel } = load('features/reader/ReaderViewModel.js');
 const { BookshelfViewModel } = load('features/bookshelf/BookshelfViewModel.js');
 const { ShelfSort, ShelfFilter } = load('domain/model/ShelfEntry.js');
+const { PdfDocumentState } = load('domain/service/PdfReader.js');
+const { EpubReaderViewModel } = load('features/reader/EpubReaderViewModel.js');
+const { EpubChapter } = load('domain/service/EpubReader.js');
+const { EpubReadingPosition } = load('domain/model/EpubReadingPosition.js');
 const { AppContainer } = load('app/AppContainer.js');
 const { MemorySessionVault } = load('core/security/SessionVault.js');
 const origin = 'https://example.invalid';
@@ -196,6 +200,24 @@ for(const kind of ['memory','demo'])test(`${kind} bookshelf uses operation order
   await shelf.saveReadingRecord(new ReadingRecord(a,0.2,'pdf:v1:1:10',1));assert.deepEqual(bookIds(await shelf.listBooks()),[a.id,b.id]);
   await shelf.saveReadingRecord(new ReadingRecord(b,0.1,'pdf:v1:0:10',1));assert.deepEqual(bookIds(await shelf.listBooks()),[b.id,a.id]);
   assert.deepEqual((await shelf.listHistory()).map(record=>record.book.id),[b.id,a.id]);
+});
+
+for(const format of [BookFormat.PDF,BookFormat.EPUB])test(`${format} reopening the same position moves a book to the top only after successful display`,async t=>{
+  const f=fixture(t),shelf=f.createRepository(),selected=activityBook('reopen-'+format,'Reader',format),other=activityBook('new-'+format);
+  const position=new EpubReadingPosition('chapter','0=0#0;@;0',0.3,0),locator=format===BookFormat.PDF?'pdf:v1:2:10':position.locator;
+  await shelf.addBook(selected);await shelf.saveReadingRecord(new ReadingRecord(selected,0.3,locator,1000));await shelf.addBook(other);
+  const model=format===BookFormat.PDF?new ReaderViewModel(shelf,{verify:async()=>true}):
+    new EpubReaderViewModel(shelf,{verify:async()=>true},{open:async()=>({title:'Synthetic',chapters:[new EpubChapter('chapter','Chapter',100)],toc:[],close(){}})});
+  t.after(()=>model.dispose());assert.equal(await model.open(selected),true);
+  await model.attach({async initialize(){},open:async()=>{throw new Error('synthetic render failure');},close(){}});
+  assert.equal(model.ready,false);assert.deepEqual(bookIds(await shelf.listBooks()),[other.id,selected.id]);
+  assert.equal(await model.open(selected),true);const pending=deferred();
+  const attaching=model.attach({async initialize(){},open:()=>pending.promise,capture:async()=>position,close(){}});
+  await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(bookIds(await shelf.listBooks()),[other.id,selected.id]);
+  pending.resolve(format===BookFormat.PDF?new PdfDocumentState(10,2,1):position);await attaching;await model.saveProgress();
+  assert.deepEqual(bookIds(await shelf.listBooks()),[selected.id,other.id]);assert.equal((await shelf.getReadingRecord(selected.id)).locator,locator);
+  const sql=f.state.stores[0].db,before=sql.prepare('SELECT * FROM shelf_activity ORDER BY activity_id').all();
+  await model.saveProgress();assert.deepEqual(sql.prepare('SELECT * FROM shelf_activity ORDER BY activity_id').all(),before);
 });
 
 test('page bookmarks persist notes across SQLite reopen, sort by page and update without duplicates or history changes',async t=>{
