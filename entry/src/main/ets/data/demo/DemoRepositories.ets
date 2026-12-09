@@ -48,6 +48,7 @@ export class DemoBookshelfRepository implements BookshelfRepository {
             `demo:${Math.round(progress[index] * 100)}`, now - (index + 1) * 60000));
         }
       });
+      this.books.sort((a: Book, b: Book) => (this.history.get(b.id)?.updatedAt ?? 0) - (this.history.get(a.id)?.updatedAt ?? 0));
     }
   }
 
@@ -78,8 +79,9 @@ export class DemoBookshelfRepository implements BookshelfRepository {
   }
 
   async listHistory(): Promise<ReadingRecord[]> {
-    return Array.from(this.history.values()).sort((left: ReadingRecord, right: ReadingRecord) =>
-      right.updatedAt - left.updatedAt);
+    const records: ReadingRecord[] = [];
+    this.books.forEach((book: Book) => { const record = this.history.get(book.id); if (record) records.push(record); });
+    return records;
   }
 
   async saveLocalFile(bookId: string, file: LocalBookFile): Promise<Book> {
@@ -97,10 +99,12 @@ export class DemoBookshelfRepository implements BookshelfRepository {
   }
 
   async saveReadingRecord(record: ReadingRecord): Promise<void> {
-    if (!this.books.some((item: Book) => item.id === record.book.id)) {
+    const book = this.books.find((item: Book) => item.id === record.book.id);
+    if (!book) {
       throw new AppError('INVALID_READING_RECORD', '书籍已从书架移除，无法保存阅读进度。');
     }
     this.history.set(record.book.id, record);
+    this.books = [book, ...this.books.filter((item: Book) => item.id !== book.id)];
   }
 
   async listPageBookmarks(bookId: string): Promise<PageBookmark[]> { return (this.pageBookmarks.get(bookId) ?? []).slice(); }

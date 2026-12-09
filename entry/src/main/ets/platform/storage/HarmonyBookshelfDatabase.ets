@@ -1,7 +1,7 @@
 import { relationalStore } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { AppError } from '../../core/error/AppError';
-import { BOOKSHELF_SCHEMA, BOOKSHELF_DELETE_HISTORY, BOOKSHELF_DELETE_BOOKMARKS,
+import { BOOKSHELF_SCHEMA, BOOKSHELF_DELETE_HISTORY, BOOKSHELF_DELETE_BOOKMARKS, BOOKSHELF_ACTIVITY_TRIGGERS,
   BookshelfDatabase, DatabaseRow, DatabaseValue } from '../../data/local/BookshelfDatabase';
 
 export class HarmonyBookshelfDatabase implements BookshelfDatabase {
@@ -54,17 +54,18 @@ export class HarmonyBookshelfDatabase implements BookshelfDatabase {
     let store: relationalStore.RdbStore | undefined = undefined;
     try {
       store = await relationalStore.getRdbStore(context, config);
-      if (store.version > 3) throw new Error('Unsupported database version');
-      if (store.version < 3) {
+      if (store.version > 4) throw new Error('Unsupported database version');
+      if (store.version < 4) {
         store.beginTransaction();
         try {
           for (const sql of BOOKSHELF_SCHEMA) await store.executeSql(sql);
-          store.version = 3;
+          store.version = 4;
           store.commit();
         } catch { store.rollBack(); throw new Error('Database initialization failed'); }
       } else {
         await store.executeSql(BOOKSHELF_DELETE_HISTORY);
         await store.executeSql(BOOKSHELF_DELETE_BOOKMARKS);
+        for (const sql of BOOKSHELF_ACTIVITY_TRIGGERS) await store.executeSql(sql);
       }
       return store;
     } catch {

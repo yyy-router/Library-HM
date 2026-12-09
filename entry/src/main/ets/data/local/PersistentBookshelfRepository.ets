@@ -18,7 +18,8 @@ export class PersistentBookshelfRepository implements BookshelfRepository {
 
   listBooks(): Promise<Book[]> {
     return this.run(async () => {
-      const rows = await this.database.query('SELECT book_id, metadata FROM shelf_books ORDER BY rowid DESC', []);
+      const rows = await this.database.query('SELECT b.book_id, b.metadata FROM shelf_books b ' +
+        'LEFT JOIN shelf_activity a ON a.book_id = b.book_id ORDER BY a.activity_id DESC, b.rowid DESC', []);
       return rows.map((row: DatabaseRow) => this.decodeBook(row));
     });
   }
@@ -69,7 +70,8 @@ export class PersistentBookshelfRepository implements BookshelfRepository {
   listHistory(): Promise<ReadingRecord[]> {
     return this.run(async () => {
       const rows = await this.database.query('SELECT b.book_id, b.metadata, h.progress, h.locator, h.updated_at ' +
-        'FROM shelf_history h INNER JOIN shelf_books b ON b.book_id = h.book_id ORDER BY h.updated_at DESC', []);
+        'FROM shelf_history h INNER JOIN shelf_books b ON b.book_id = h.book_id ' +
+        'LEFT JOIN shelf_activity a ON a.book_id = b.book_id ORDER BY a.activity_id DESC, b.rowid DESC', []);
       return rows.map((row: DatabaseRow) => this.decodeRecord(row));
     });
   }

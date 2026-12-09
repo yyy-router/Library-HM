@@ -129,10 +129,10 @@ export struct BookshelfPage {
           .backgroundColor(ReaderTheme.SUBTLE)
           .borderRadius(9)
           .onChange((value: string) => this.viewModel.setQuery(value))
-        Select([{ value: '最近阅读' }, { value: '书名排序' }, { value: '阅读进度' }])
+        Select([{ value: '最近收藏/阅读' }, { value: '书名排序' }, { value: '阅读进度' }])
           .selected(this.viewModel.sort)
           .value(this.viewModel.sort === ShelfSort.Title ? '书名排序' :
-            this.viewModel.sort === ShelfSort.Progress ? '阅读进度' : '最近阅读')
+            this.viewModel.sort === ShelfSort.Progress ? '阅读进度' : '最近收藏/阅读')
           .font({ size: 12 })
           .fontColor(ReaderTheme.MUTED)
           .backgroundColor(ReaderTheme.SURFACE)

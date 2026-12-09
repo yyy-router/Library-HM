@@ -14,6 +14,16 @@ export const BOOKSHELF_DELETE_HISTORY: string = 'CREATE TRIGGER IF NOT EXISTS sh
 export const BOOKSHELF_DELETE_BOOKMARKS: string = 'CREATE TRIGGER IF NOT EXISTS shelf_books_delete_bookmarks ' +
   'AFTER DELETE ON shelf_books BEGIN DELETE FROM page_bookmarks WHERE book_id = OLD.book_id; END';
 
+// 收藏与阅读共用递增顺序，每本书只保留最近一次活动；与原始写入处于同一事务。
+export const BOOKSHELF_ACTIVITY_TRIGGERS: string[] = [
+  'CREATE TRIGGER IF NOT EXISTS shelf_books_activity_insert AFTER INSERT ON shelf_books ' +
+    'BEGIN INSERT INTO shelf_activity (book_id) VALUES (NEW.book_id); END',
+  'CREATE TRIGGER IF NOT EXISTS shelf_history_activity_insert AFTER INSERT ON shelf_history ' +
+    'BEGIN INSERT OR REPLACE INTO shelf_activity (book_id) VALUES (NEW.book_id); END',
+  'CREATE TRIGGER IF NOT EXISTS shelf_books_delete_activity AFTER DELETE ON shelf_books ' +
+    'BEGIN DELETE FROM shelf_activity WHERE book_id = OLD.book_id; END'
+];
+
 export const BOOKSHELF_SCHEMA: string[] = [
   'CREATE TABLE IF NOT EXISTS shelf_books (book_id TEXT PRIMARY KEY NOT NULL, ' +
     'collection_key TEXT UNIQUE NOT NULL, metadata TEXT NOT NULL, collected_at INTEGER NOT NULL)',
@@ -29,5 +39,12 @@ export const BOOKSHELF_SCHEMA: string[] = [
     'source_book_id TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL, ' +
     'duration_ms INTEGER NOT NULL CHECK(duration_ms > 0))',
   'CREATE INDEX IF NOT EXISTS reading_time_date ON reading_time_records(reading_date, started_at)',
-  'CREATE INDEX IF NOT EXISTS reading_time_book ON reading_time_records(book_id, reading_date)'
+  'CREATE INDEX IF NOT EXISTS reading_time_book ON reading_time_records(book_id, reading_date)',
+  'CREATE TABLE IF NOT EXISTS shelf_activity (activity_id INTEGER PRIMARY KEY AUTOINCREMENT, book_id TEXT UNIQUE NOT NULL)',
+  // 旧数据只在升级时按已知收藏/阅读时间初始化，同时间沿用原始收藏次序。
+  'INSERT OR IGNORE INTO shelf_activity (book_id) SELECT b.book_id FROM shelf_books b ' +
+    'LEFT JOIN shelf_history h ON h.book_id = b.book_id ' +
+    'WHERE NOT EXISTS (SELECT 1 FROM shelf_activity a WHERE a.book_id = b.book_id) ' +
+    'ORDER BY MAX(b.collected_at, COALESCE(h.updated_at, 0)), b.rowid',
+  ...BOOKSHELF_ACTIVITY_TRIGGERS
 ];

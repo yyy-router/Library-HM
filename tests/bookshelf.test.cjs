@@ -21,6 +21,12 @@ const { RemoteBookSource } = load('domain/model/RemoteBookSource.js');
 const { LocalBookFile } = load('domain/model/LocalBookFile.js');
 const { ReadingRecord } = load('domain/model/ReadingRecord.js');
 const { ReaderViewModel } = load('features/reader/ReaderViewModel.js');
+const { BookshelfViewModel } = load('features/bookshelf/BookshelfViewModel.js');
+const { ShelfSort, ShelfFilter } = load('domain/model/ShelfEntry.js');
+const { PdfDocumentState } = load('domain/service/PdfReader.js');
+const { EpubReaderViewModel } = load('features/reader/EpubReaderViewModel.js');
+const { EpubChapter } = load('domain/service/EpubReader.js');
+const { EpubReadingPosition } = load('domain/model/EpubReadingPosition.js');
 const { AppContainer } = load('app/AppContainer.js');
 const { MemorySessionVault } = load('core/security/SessionVault.js');
 const origin = 'https://example.invalid';
@@ -94,6 +100,126 @@ function fixture(t) {
     createRepository: (clock = () => 1000) => new PersistentBookshelfRepository(createDatabase(), clock) };
 }
 
+const activityBook=(id,title=id,format=BookFormat.PDF)=>new Book('activity:'+id,title,'',format,'','',false)
+  .withLocalFile(new LocalBookFile('/sandbox/books/'+id+'.'+format.toLowerCase(),100,format));
+const shelfView=repository=>new BookshelfViewModel(repository,{importBook:async()=>undefined},{});
+const bookIds=books=>Array.from(books,item=>item.id);
+
+test('default bookshelf interleaves new collections and actual reading, retains card identities and survives reopening',async t=>{
+  const f=fixture(t);let now=2000;const shelf=f.createRepository(()=>now),model=shelfView(shelf);
+  const a=activityBook('a','Gamma'),b=activityBook('b','Alpha'),c=activityBook('c','Beta');
+  await shelf.addBook(a);await shelf.saveReadingRecord(new ReadingRecord(a,0.1,'pdf:v1:0:10',9000));await model.load();
+  const card=model.itemFor(a.id);assert.equal(model.entries[0].book.id,a.id);assert.equal(model.lastReadBookId,a.id);
+  now=1000;await shelf.addBook(b);await model.load();assert.deepEqual(model.entries.map(e=>e.book.id),[b.id,a.id]);
+  assert.equal(model.lastReadBookId,a.id);await shelf.addBook(c);await model.load();
+  assert.deepEqual(model.entries.map(e=>e.book.id),[c.id,b.id,a.id]);
+  await shelf.saveReadingRecord(new ReadingRecord(b,0.8,'pdf:v1:7:10',8000));await model.load();
+  assert.deepEqual(model.entries.map(e=>e.book.id),[b.id,c.id,a.id]);assert.equal(model.lastReadBookId,b.id);
+  await shelf.saveReadingRecord(new ReadingRecord(a,0.2,'pdf:v1:1:10',5));await model.load();
+  assert.deepEqual(model.entries.map(e=>e.book.id),[a.id,b.id,c.id]);assert.equal(model.lastReadBookId,a.id);
+  assert.equal(model.itemFor(a.id),card);model.setSort(ShelfSort.Title);
+  assert.deepEqual(model.entries.map(e=>e.book.id),[b.id,c.id,a.id]);model.setSort(ShelfSort.Progress);
+  assert.deepEqual(model.entries.map(e=>e.book.id),[b.id,a.id,c.id]);model.setSort(ShelfSort.Recent);
+  model.setFilter(ShelfFilter.Reading);assert.deepEqual(model.entries.map(e=>e.book.id),[a.id,b.id]);
+  model.setQuery('Gamma');assert.deepEqual(model.entries.map(e=>e.book.id),[a.id]);
+  model.setQuery('');model.setFilter(ShelfFilter.All);f.close();
+  const reopened=shelfView(f.createRepository());await reopened.load();
+  assert.deepEqual(reopened.entries.map(e=>e.book.id),[a.id,b.id,c.id]);assert.equal(reopened.lastReadBookId,a.id);
+});
+
+test('duplicate collection, enrichment, downloads, bookmarks and refreshes leave activity order unchanged',async t=>{
+  const f=fixture(t),shelf=f.createRepository(),a=sparseBook('activity-a'),b=book('activity-b');
+  await shelf.addBook(a);const ready=await shelf.saveLocalFile(a.id,new LocalBookFile('/sandbox/a.pdf',100,'PDF'));
+  await shelf.saveReadingRecord(new ReadingRecord(ready,0.2,'pdf:v1:1:10',1000));await shelf.addBook(b);
+  const sql=f.state.stores[0].db,snapshot=()=>sql.prepare('SELECT * FROM shelf_activity ORDER BY activity_id').all(),before=snapshot();
+  await shelf.addBook(completeBook('activity-a'));await shelf.enrichBook(completeBook('activity-a'));
+  await shelf.saveLocalFile(a.id,new LocalBookFile('/sandbox/replaced.pdf',200,'PDF'));await shelf.savePageBookmark(a.id,1,'note');
+  await shelf.getReadingRecord(a.id);await shelf.listHistory();await shelfView(shelf).load();
+  await assert.rejects(shelf.saveReadingRecord(new ReadingRecord(ready,0.5,'demo:page',2000)),{code:'INVALID_READING_RECORD'});
+  assert.deepEqual(snapshot(),before);assert.deepEqual(bookIds(await shelf.listBooks()),[b.id,a.id]);
+});
+
+test('activity trigger failures atomically retain books, reading history and ordering and allow retry',async t=>{
+  const f=fixture(t),shelf=f.createRepository(),a=activityBook('atomic-a'),b=activityBook('atomic-b');
+  await shelf.addBook(a);await shelf.saveReadingRecord(new ReadingRecord(a,0.1,'pdf:v1:0:10',1000));
+  const sql=f.state.stores[0].db,before=sql.prepare('SELECT * FROM shelf_activity').all();
+  sql.exec("CREATE TRIGGER fail_activity BEFORE INSERT ON shelf_activity BEGIN SELECT RAISE(ABORT,'synthetic'); END");
+  await assert.rejects(shelf.addBook(b),{code:'BOOKSHELF_STORAGE'});
+  await assert.rejects(shelf.saveReadingRecord(new ReadingRecord(a,0.2,'pdf:v1:1:10',2000)),{code:'BOOKSHELF_STORAGE'});
+  assert.deepEqual(bookIds(await shelf.listBooks()),[a.id]);assert.equal((await shelf.getReadingRecord(a.id)).progress,0.1);
+  assert.deepEqual(sql.prepare('SELECT * FROM shelf_activity').all(),before);
+  sql.exec('DROP TRIGGER fail_activity');await shelf.addBook(b);await shelf.saveReadingRecord(new ReadingRecord(a,0.2,'pdf:v1:1:10',2000));
+  assert.deepEqual(bookIds(await shelf.listBooks()),[a.id,b.id]);
+});
+
+test('schema 3 activity migration rolls back on failure and preserves books, file metadata, notes and reading durations',async t=>{
+  const f=fixture(t);let now=1000;const shelf=f.createRepository(()=>now);
+  const a=activityBook('migrate-a'),b=activityBook('migrate-b'),c=activityBook('migrate-c');
+  await shelf.addBook(a);now=2000;await shelf.addBook(b);now=2500;await shelf.addBook(c);
+  await shelf.saveReadingRecord(new ReadingRecord(a,0.2,'pdf:v1:1:10',3000));
+  await shelf.saveReadingRecord(new ReadingRecord(b,0.1,'pdf:v1:0:10',500));await shelf.savePageBookmark(a.id,1,'keep');
+  const sql=f.state.stores[0].db;
+  sql.prepare('INSERT INTO reading_time_records VALUES (?,?,?,?,?,?,?,?,?,?,?)').run('duration','2026-01-01',a.id,a.title,'','PDF','','',1000,2000,1000);
+  const snapshot=db=>({books:db.prepare('SELECT rowid, * FROM shelf_books ORDER BY book_id').all(),
+    history:db.prepare('SELECT * FROM shelf_history ORDER BY book_id').all(),notes:db.prepare('SELECT * FROM page_bookmarks').all(),
+    durations:db.prepare('SELECT * FROM reading_time_records').all()});
+  const before=snapshot(sql);
+  sql.exec('DROP TRIGGER shelf_books_activity_insert; DROP TRIGGER shelf_history_activity_insert; DROP TRIGGER shelf_books_delete_activity; DROP TABLE shelf_activity; PRAGMA user_version = 3');f.close();
+  f.state.failSql='CREATE TRIGGER IF NOT EXISTS shelf_history_activity_insert';
+  await assert.rejects(f.createRepository().listBooks(),{code:'BOOKSHELF_STORAGE'});
+  const check=new DatabaseSync(f.filename);
+  try{assert.equal(check.prepare('PRAGMA user_version').get().user_version,3);assert.deepEqual(snapshot(check),before);
+    assert.equal(check.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='shelf_activity'").get().n,0);}finally{check.close();}
+  f.state.failSql='';const restored=f.createRepository();assert.deepEqual(bookIds(await restored.listBooks()),[a.id,c.id,b.id]);
+  assert.equal(f.state.stores.at(-1).version,4);assert.deepEqual(snapshot(f.state.stores.at(-1).db),before);
+  now=1;const d=activityBook('migrate-d');await restored.addBook(d);assert.equal((await restored.listBooks())[0].id,d.id);
+  await restored.saveReadingRecord(new ReadingRecord(b,0.3,'pdf:v1:2:10',1));assert.equal((await restored.listBooks())[0].id,b.id);
+});
+
+test('deleting activity is atomic with collection and history deletion and recollection starts fresh',async t=>{
+  const f=fixture(t),shelf=f.createRepository(),a=activityBook('delete-a'),b=activityBook('delete-b');
+  await shelf.addBook(a);await shelf.addBook(b);await shelf.saveReadingRecord(new ReadingRecord(a,0.1,'pdf:v1:0:10',1000));
+  await shelf.savePageBookmark(a.id,0,'keep');const sql=f.state.stores[0].db;
+  sql.exec("CREATE TRIGGER fail_activity_delete BEFORE DELETE ON shelf_activity BEGIN SELECT RAISE(ABORT,'synthetic'); END");
+  await assert.rejects(shelf.removeBook(a.id),{code:'BOOKSHELF_STORAGE'});
+  assert.deepEqual(bookIds(await shelf.listBooks()),[a.id,b.id]);assert.ok(await shelf.getReadingRecord(a.id));
+  assert.equal((await shelf.listPageBookmarks(a.id))[0].note,'keep');
+  sql.exec('DROP TRIGGER fail_activity_delete');await shelf.removeBook(a.id);
+  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM shelf_activity WHERE book_id = ?').get(a.id).n,0);
+  await assert.rejects(shelf.saveReadingRecord(new ReadingRecord(a,0.2,'pdf:v1:1:10',2000)),{code:'INVALID_READING_RECORD'});
+  await shelf.addBook(a);assert.deepEqual(bookIds(await shelf.listBooks()),[a.id,b.id]);
+  assert.equal(await shelf.getReadingRecord(a.id),undefined);assert.equal((await shelf.listPageBookmarks(a.id)).length,0);
+});
+
+for(const kind of ['memory','demo'])test(`${kind} bookshelf uses operation order for collection and reading even with identical or decreasing timestamps`,async()=>{
+  const shelf=kind==='memory'?new MemoryBookshelfRepository():new DemoBookshelfRepository(false);
+  for(const initial of await shelf.listBooks())await shelf.removeBook(initial.id);
+  const a=activityBook('memory-a'),b=activityBook('memory-b');
+  await shelf.addBook(a);await shelf.saveReadingRecord(new ReadingRecord(a,0.1,'pdf:v1:0:10',1000));await shelf.addBook(b);
+  assert.deepEqual(bookIds(await shelf.listBooks()),[b.id,a.id]);await shelf.addBook(a);assert.deepEqual(bookIds(await shelf.listBooks()),[b.id,a.id]);
+  await shelf.saveReadingRecord(new ReadingRecord(a,0.2,'pdf:v1:1:10',1));assert.deepEqual(bookIds(await shelf.listBooks()),[a.id,b.id]);
+  await shelf.saveReadingRecord(new ReadingRecord(b,0.1,'pdf:v1:0:10',1));assert.deepEqual(bookIds(await shelf.listBooks()),[b.id,a.id]);
+  assert.deepEqual((await shelf.listHistory()).map(record=>record.book.id),[b.id,a.id]);
+});
+
+for(const format of [BookFormat.PDF,BookFormat.EPUB])test(`${format} reopening the same position moves a book to the top only after successful display`,async t=>{
+  const f=fixture(t),shelf=f.createRepository(),selected=activityBook('reopen-'+format,'Reader',format),other=activityBook('new-'+format);
+  const position=new EpubReadingPosition('chapter','0=0#0;@;0',0.3,0),locator=format===BookFormat.PDF?'pdf:v1:2:10':position.locator;
+  await shelf.addBook(selected);await shelf.saveReadingRecord(new ReadingRecord(selected,0.3,locator,1000));await shelf.addBook(other);
+  const model=format===BookFormat.PDF?new ReaderViewModel(shelf,{verify:async()=>true}):
+    new EpubReaderViewModel(shelf,{verify:async()=>true},{open:async()=>({title:'Synthetic',chapters:[new EpubChapter('chapter','Chapter',100)],toc:[],close(){}})});
+  t.after(()=>model.dispose());assert.equal(await model.open(selected),true);
+  await model.attach({async initialize(){},open:async()=>{throw new Error('synthetic render failure');},close(){}});
+  assert.equal(model.ready,false);assert.deepEqual(bookIds(await shelf.listBooks()),[other.id,selected.id]);
+  assert.equal(await model.open(selected),true);const pending=deferred();
+  const attaching=model.attach({async initialize(){},open:()=>pending.promise,capture:async()=>position,close(){}});
+  await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(bookIds(await shelf.listBooks()),[other.id,selected.id]);
+  pending.resolve(format===BookFormat.PDF?new PdfDocumentState(10,2,1):position);await attaching;await model.saveProgress();
+  assert.deepEqual(bookIds(await shelf.listBooks()),[selected.id,other.id]);assert.equal((await shelf.getReadingRecord(selected.id)).locator,locator);
+  const sql=f.state.stores[0].db,before=sql.prepare('SELECT * FROM shelf_activity ORDER BY activity_id').all();
+  await model.saveProgress();assert.deepEqual(sql.prepare('SELECT * FROM shelf_activity ORDER BY activity_id').all(),before);
+});
+
 test('page bookmarks persist notes across SQLite reopen, sort by page and update without duplicates or history changes',async t=>{
   const f=fixture(t);let now=100;const shelf=f.createRepository(()=>now);
   const selected=book('bookmark').withLocalFile(new LocalBookFile('/sandbox/books/mark.pdf',100,'PDF'));
@@ -130,7 +256,7 @@ test('bookmark database upgrade preserves schema 1 books and history and rolls b
   }finally{unchanged.close();}
   f.state.failSql='';const upgraded=f.createRepository();
   assert.equal((await upgraded.listBooks()).length,1);assert.equal((await upgraded.listHistory())[0].progress,0.5);
-  assert.equal(f.state.stores.at(-1).version,3);assert.equal((await upgraded.listPageBookmarks(selected.id)).length,0);
+  assert.equal(f.state.stores.at(-1).version,4);assert.equal((await upgraded.listPageBookmarks(selected.id)).length,0);
   await upgraded.savePageBookmark(selected.id,4,'升级后备注');
   f.close();assert.equal((await f.createRepository().listPageBookmarks(selected.id))[0].note,'升级后备注');
 });
@@ -400,7 +526,7 @@ test('database initialization retries safely and rolls back a partial schema wit
   await assert.rejects(shelf.listBooks(), { code: 'BOOKSHELF_STORAGE' });
   f.state.failSql = '';
   await shelf.addBook(book()); assert.equal((await shelf.listBooks()).length, 1);
-  assert.equal(f.state.stores.at(-1).version, 3);
+  assert.equal(f.state.stores.at(-1).version, 4);
 });
 
 test('unsupported schema and corrupt metadata are reported without clearing the database; result sets always close', async t => {
@@ -413,7 +539,7 @@ test('unsupported schema and corrupt metadata are reported without clearing the 
   db.prepare('UPDATE shelf_books SET metadata = ?').run('{broken');
   await assert.rejects(shelf.listBooks(), { code: 'BOOKSHELF_DATA' });
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM shelf_books').get().count, 1);
-  db.exec('PRAGMA user_version = 4'); f.close();
+  db.exec('PRAGMA user_version = 5'); f.close();
   await assert.rejects(f.createRepository().listBooks(), { code: 'BOOKSHELF_STORAGE' });
   const reopened = new DatabaseSync(f.filename);
   try { assert.equal(reopened.prepare('SELECT metadata FROM shelf_books').get().metadata, '{broken'); }
