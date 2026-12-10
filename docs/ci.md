@@ -6,7 +6,7 @@
 
 工作流统一为 `.github/workflows/ci.yml`，包含两个并行检查：
 
-- **Quality Gate**：工程与资源检查、分层检查、文件检查、纯逻辑类型检查和回归测试。
+- **Quality Gate**：工程与资源检查、分层检查、文件检查、纯逻辑类型检查、回归测试，以及宿主 C++ 编译与原生增强像素对照。
 - **HarmonyOS Gate**：安装鸿蒙依赖、官方 Code Linter 检查、Hvigor 原生编译和产物保存。
 
 触发条件：所有分支推送、面向 `main` 的 PR，以及手动执行。PR 新建、代码更新、重新打开、标题或描述修改、退出草稿状态时均重新检查。没有按文件路径跳过任务，也不允许忽略检查失败。
@@ -29,6 +29,8 @@
 | API 池与迁移回归 | 精确同源白名单、有限切换与总预算、冷却及迟到完成、匿名共享探测、登录/下载链接单次提交、取消/登出隔离、ASSET 旧记录迁移、跨镜像收藏与历史保留、响应域名解析；RCP 替身检查关闭重定向、无 Cookie、字节上限和资源释放 |
 | 下载与文件回归 | 流式分块、长度与大小限制、超时/取消/迟到回调、文件域名无 API 凭证、下载额度与链接错误、PDF/EPUB 基础结构、实际磁盘短写/短读、落盘登记与恢复清理；SDK 入口采用替身，不代替鸿蒙服务验收 |
 | 阅读时长回归 | PDF/EPUB 就绪与前后台计时、跨日及时间变化、重复事件与迟到回调、绝对快照幂等保存、失败重试、小时格式、SQLite 迁移与回滚、删书保留及损坏/未来版本保护 |
+| PDF 清晰度回归 | 不同半径 USM 与独立卷积对照、灰度路径与 RGB 等价、浅字对比度与光晕上限、噪点/深底/彩色保护、透明度/边界/大小限制、四页缓存与位图字节预算、Worker 文档复用与串行调度、PixelMap 直传与引用释放、通信失败和迟到回复回收、旧任务隔离与协作取消、前台空闲预取与缓存即时显示、同页去重和足够分辨率复用、设置回滚与关闭等待，以及输出分辨率/绘制范围一致、原生页框比例/倍率/偏移与页组选取、交互持续增强和移动中偏移同步、加载/失败遮罩及同页更新保留、几何暂缺时保持有效增强页框；不代替原生渲染检查 |
+| C++ 增强像素对照 | 实际编译 C++ 核心，对照 JavaScript 参考算法检查灰度、彩色、透明、浅底与边界像素、满尺寸图像、取消与输入校验；宿主不支持 NEON 时只验证通用路径，ARM 调试包另做有界的标量/SIMD 启动校验 |
 | 书架顺序回归 | 收藏与阅读统一排序、相同时间与时钟回拨、重开恢复、元数据/下载/书签不改变顺序、活动与历史原子写入、schema 3→4 迁移回滚，以及 PDF/EPUB 原位置重开后更新顺序 |
 | 主题资源回归 | 亮暗资源名称对应、普通/次级/弱化文字、选中和未选中导航、按钮的实际配色对比度，图标深色版本；不代替设备渲染验证 |
 | 门禁回归 | 在临时副本中故意破坏资源、页面、路径大小写、依赖方向、工作流、合并规则和 PR 信息；资源移动未暂存时检查索引中的旧路径与工作区新资源，保留凭证扫描 |
@@ -82,7 +84,13 @@ npm run ci
 
 也可以分别执行 `npm run check`、`npm run build:logic` 和 `npm test`。Windows 如果限制运行 `npm.ps1`，将命令中的 `npm` 替换为 `npm.cmd`。
 
+修改 C++ 增强核心后另运行 `npm run test:clarity-native`。参考算法仅保存在 `tests/reference/`，不参与应用构建。此命令需要宿主 C++17 编译器：Linux/macOS 使用 `CXX` 指定的编译器或 `c++`；Windows 使用 Visual Studio C++ Build Tools，由 `vswhere` 定位并初始化 x64 编译环境。产物和日志仅写入 `.local/ci/native-clarity/`。该对照步骤也在 `Quality Gate` 的 Ubuntu runner 中执行；`npm run ci` 本身仍只要求 Node.js 开发工具。
+
+应用使用小型本地 Native 模块 `libpdf_clarity.so`，类型依赖来自 `entry/src/main/cpp/types/libpdf_clarity`，无需下载图像处理库。修改类型声明后先同步鸿蒙依赖。CMake 为 ARM64 和 x86_64 构建模块，ARM64 启用 NEON，其他架构保留通用实现；像素计算显式启用优化并关闭会改变舍入的浮点快速数学优化。完整原生门禁还会编译实际 Node-API 桥接代码。
+
 根目录的 `package.json` 只管理 CI 开发工具，鸿蒙应用仍使用 `oh-package.json5` 和 DevEco/Hvigor 工具链。
+
+Windows 上工程目录须位于 NTFS 分区，以支持 ohpm 依赖链接；exFAT 不支持所需的链接功能。环境要求见[华为 ohpm 系统平台说明](https://developer.huawei.com/consumer/en/doc/harmonyos-guides-V14/ide-ohpm-system-platform-V14)。迁移目录时保留源码、Git 元数据与本地配置，在新位置重新生成依赖及构建缓存。
 
 本机已配置配套 HarmonyOS SDK、Node.js、JDK、`ohpm`、`hvigorw` 和 `codelinter` 后，可在 PowerShell 中执行原生检查：
 
@@ -91,6 +99,33 @@ npm run ci
 ```
 
 也可分别指定 `-Task Install`、`-Task Lint`、`-Task Build`。Lint 和 Build 单独执行前先完成 Install。Windows 支持 Windows PowerShell 5.1 或 PowerShell 7；Linux 使用 PowerShell 7。
+
+## PDF 增强性能诊断
+
+调试包通过 HiLog 的 `PdfClarityPerf` 标签输出分阶段耗时。DevEco 的日志窗口选择 DEBUG 级别并筛选该标签；也可使用 `hdc shell hilog -x -T PdfClarityPerf` 读取现有缓冲。正式包不输出这些诊断，日志仅包含临时任务序号、阶段、耗时和数值计数，不含书名、文件路径、书目 ID 或像素内容。
+
+| 范围与阶段 | 含义 |
+| --- | --- |
+| `job / queue` | 主线程串行队列等待；`n1=1` 表示预取任务，`0` 表示当前显示所需任务 |
+| `job / parse` | 打开增强处理用的独立 PDF 文档；`n1=1` 表示复用已解析文档 |
+| `job / raster` | PDFKit 获取页面并栅格化为位图；`n1/n2` 为输出像素宽高 |
+| `job / read` | 获取位图属性、分配缓冲与读取像素 |
+| `job / alpha` | 不透明位图的 Alpha 归一化 |
+| `job / contrast` | 色阶统计与浅底扫描件对比度处理 |
+| `job / sharpen` | C++ 高斯 USM 锐化；`n1` 为核半径，`n2=1` 表示启用 NEON |
+| `job / native` | C++ 对比度与锐化的批量调用总耗时，含桥接开销；与上述处理阶段重叠 |
+| `job / simd-check` | 调试包首次处理时的小型合成图标量/SIMD 对照；`n1` 为校验组数，正式包不执行 |
+| `job / bitmap` | 创建可转移的增强 PixelMap |
+| `job / cleanup` | 本任务未交付原生资源的释放 |
+| `job / worker-total` | Worker 本任务总时间；`n1=1` 成功、`-1` 取消、`0` 失败 |
+| `job / round-trip`、`delivery` | 请求往返总时间，以及扣除 Worker 总时间后的启动、线程调度与传递合计；`delivery` 不能单独解释为像素复制耗时 |
+| `job / result`、`discarded`、`skip-cancelled` | 返回有效结果、丢弃迟到/无效结果、跳过排队中已取消的任务；结果时间包含排队，不能与各阶段重复相加 |
+| `job / image-ready` | 图片组件挂载至首次解码就绪事件的时间，不等同于 GPU 完成屏幕呈现 |
+| `view / render-start`、`frames-ready` | 当前视图开始处理、全部位图可交付；`frames-ready` 的 `n1` 为页数，`n2` 为直接命中的缓存页数 |
+| `view / frame-job` | `n1` 对应本视图使用的任务序号，可关联预取结果和显示时机 |
+| `view / view-ready`、`cancelled` | 当前页组全部图片首次就绪、或等待期间被新请求取代；视图时间从书页变化或分辨率升级开始计算 |
+
+优先比较同一任务内的各处理阶段，区分 PDF 栅格化、像素读回和 CPU 增强；再检查排队与取消次数，以及下一视图是否命中预取。总时间、往返时间、视图时间包含重叠区间，不能全部相加。处理优先使用单调时钟；阶段结果受文档、分辨率、档位和运行模式影响，Node 算法耗时不能代替设备端整段时间。
 
 ## 本地调试签名
 
