@@ -1,10 +1,11 @@
-import { PdfView, pdfService } from '@kit.PDFKit';
 import { PdfReader, PdfViewMode } from '../../domain/service/PdfReader';
 import { HarmonyPdfReader } from './HarmonyPdfReader';
+import { HarmonyPdfSurface } from './HarmonyPdfSurface';
 import { ReaderTheme } from '../../shared/theme/ReaderTheme';
 import { PdfEdgeGesture } from '../../domain/model/PdfEdgeGesture';
 import { PdfClarityMode, PdfClarityViewport } from '../../domain/model/PdfClarity';
 import { HarmonyPdfClarityLayer } from './HarmonyPdfClarityLayer';
+import { PdfPanGestureModifier } from './PdfPanGestureModifier';
 
 @Component
 export struct HarmonyPdfView {
@@ -34,6 +35,9 @@ export struct HarmonyPdfView {
   private panIntercepted: boolean = false;
   private panRecognizer: GestureRecognizer | undefined;
   private touchCount: number = 0;
+  private readonly panGesture: PdfPanGestureModifier = new PdfPanGestureModifier(
+    (event: GestureEvent) => this.startPan(event), (event: GestureEvent) => this.updatePan(event),
+    (event: GestureEvent) => this.endPan(event), () => this.cancelGesture());
 
   aboutToAppear(): void {
     this.reader.bindViewport((viewport: PdfClarityViewport) => {
@@ -51,7 +55,11 @@ export struct HarmonyPdfView {
     this.turnOffset = 0; this.turnAngle = 0; this.turnOpacity = 1; this.onAnimating(false);
     this.clarityChanged();
   }
-  private clarityChanged(): void { this.clarityViewport = this.reader.clarityViewport(); }
+  private clarityChanged(): void {
+    if (this.viewMode === PdfViewMode.Book && this.clarity !== PdfClarityMode.Off) {
+      this.clarityViewport = this.reader.clarityViewport();
+    } else if (this.claritySuspended) this.claritySuspended = false;
+  }
   private animateTurn(direction: number, commit: () => void): void {
     if (this.viewMode !== PdfViewMode.Book) { commit(); return; }
     const version = ++this.transitionVersion;
@@ -88,7 +96,9 @@ export struct HarmonyPdfView {
   }
 
   private observeTouch(event: TouchEvent): void {
-    this.claritySuspended = event.type !== TouchType.Up && event.type !== TouchType.Cancel;
+    if (this.viewMode === PdfViewMode.Book && this.clarity !== PdfClarityMode.Off) {
+      this.claritySuspended = event.type !== TouchType.Up && event.type !== TouchType.Cancel;
+    }
     this.touchCount = event.touches.length;
     if (event.type === TouchType.Down && event.touches.length === 1) this.panRecognizer?.setEnabled(true);
     if (event.touches.length > 1) {
@@ -100,23 +110,24 @@ export struct HarmonyPdfView {
     this.panIntercepted = false; this.reader.cancelPan(); this.edgeGesture.cancelTouch();
   }
   private startPan(event: GestureEvent): void {
-    if (this.viewMode !== PdfViewMode.Book || this.phase !== 0 || this.touchCount > 1) return;
+    if (this.phase !== 0 || this.touchCount > 1) return;
     this.panIntercepted = true; this.panPixelsPerVp = this.getUIContext().vp2px(1);
     this.reader.beginPan();
-    this.edgeGesture.touchStart(0, 0, 0, 1, this.reader.canTurnAtEdge(-1), this.reader.canTurnAtEdge(1));
+    if (this.viewMode === PdfViewMode.Book) this.edgeGesture.touchStart(0, 0, 0, 1, this.reader.canTurnAtEdge(-1), this.reader.canTurnAtEdge(1));
     this.updatePan(event);
   }
   private updatePan(event: GestureEvent): void {
     if (!this.panIntercepted) return;
     if (this.touchCount > 1) { this.cancelGesture(); return; }
     this.reader.movePan(event.offsetX * this.panPixelsPerVp, event.offsetY * this.panPixelsPerVp);
-    this.edgeGesture.touchMove(0, event.offsetX, event.offsetY, 1, this.reader.canTurnAtEdge(-1), this.reader.canTurnAtEdge(1));
+    if (this.viewMode === PdfViewMode.Book) this.edgeGesture.touchMove(0, event.offsetX, event.offsetY, 1, this.reader.canTurnAtEdge(-1), this.reader.canTurnAtEdge(1));
   }
   private endPan(event: GestureEvent): void {
     if (!this.panIntercepted) return;
     this.updatePan(event);
     if (!this.panIntercepted) return;
-    const direction = this.edgeGesture.touchFinish(0, event.offsetX, event.offsetY, this.reader.canTurnAtEdge(-1), this.reader.canTurnAtEdge(1));
+    const direction = this.viewMode === PdfViewMode.Book ?
+      this.edgeGesture.touchFinish(0, event.offsetX, event.offsetY, this.reader.canTurnAtEdge(-1), this.reader.canTurnAtEdge(1)) : 0;
     this.reader.finishPan(); this.panIntercepted = false;
     if (direction !== 0) this.onTurn(direction);
   }
@@ -124,22 +135,17 @@ export struct HarmonyPdfView {
   build() {
     Stack() {
       Stack() {
-        PdfView({ controller: this.reader.controller, pageLayout: pdfService.PageLayout.LAYOUT_SINGLE,
-          isContinuous: true, showScroll: true, pageFit: pdfService.PageFit.FIT_WIDTH })
-          .width('100%').height('100%')
-          // API 12 以显示滤镜适配正文，不重载文档；外围主题资源不参与反色。
-          .renderGroup(true)
-          .invert(this.darkMode ? 0.9 : 0)
-          .hueRotate(this.darkMode ? 180 : 0)
-          .onAppear(() => {
+        HarmonyPdfSurface({ controller: this.reader.controller, onReady: () => {
             if (this.attached) return;
             this.attached = true;
             this.onReady(this.reader);
-          })
-        HarmonyPdfClarityLayer({ fileUri: this.fileUri, mode: this.viewMode === PdfViewMode.Book ? this.clarity : PdfClarityMode.Off,
-          pageIndex: this.pageIndex, pageCount: this.pageCount, columns: this.columns,
-          suspended: this.claritySuspended || this.phase !== 0, viewport: this.clarityViewport, darkMode: this.darkMode })
-          .hitTestBehavior(HitTestMode.Transparent)
+          } })
+        if (this.viewMode === PdfViewMode.Book && this.clarity !== PdfClarityMode.Off) {
+          HarmonyPdfClarityLayer({ fileUri: this.fileUri, mode: this.clarity,
+            pageIndex: this.pageIndex, pageCount: this.pageCount, columns: this.columns,
+            suspended: this.claritySuspended || this.phase !== 0, viewport: this.clarityViewport, darkMode: this.darkMode })
+            .hitTestBehavior(HitTestMode.Transparent)
+        }
         if (this.viewMode === PdfViewMode.Book && this.columns === 2) {
           Column().width(1).height('96%').backgroundColor(ReaderTheme.LINE).hitTestBehavior(HitTestMode.None)
         }
@@ -147,26 +153,23 @@ export struct HarmonyPdfView {
       .width('100%').height('100%').clip(true)
       .backgroundColor(ReaderTheme.SURFACE)
       // 先合成已完成正文反色的页面，再执行透明度与位移动画，避免中间帧露出 PDF 原色。
-      .renderGroup(true)
+      .renderGroup(this.viewMode === PdfViewMode.Book)
       .borderRadius(this.viewMode === PdfViewMode.Book ? 4 : 0)
       .border({ width: this.viewMode === PdfViewMode.Book ? 0.5 : 0, color: ReaderTheme.LINE })
       .shadow({ radius: this.viewMode === PdfViewMode.Book ? 16 : 0, color: ReaderTheme.SHADOW, offsetY: 4 })
-      .translate({ x: this.turnOffset }).opacity(this.turnOpacity)
-      .rotate({ y: 1, angle: this.turnAngle, perspective: 1200 })
+      .translate({ x: this.viewMode === PdfViewMode.Book ? this.turnOffset : 0 })
+      .opacity(this.viewMode === PdfViewMode.Book ? this.turnOpacity : 1)
+      .rotate(this.viewMode === PdfViewMode.Book ? { y: 1, angle: this.turnAngle, perspective: 1200 } : { angle: 0 })
     }
     .width('100%').height('100%')
     .padding(this.viewMode === PdfViewMode.Book ? 16 : 0)
     .backgroundColor(ReaderTheme.SUBTLE)
     .onTouch((event: TouchEvent) => this.observeTouch(event))
-    .priorityGesture(PanGesture({ fingers: 1, direction: PanDirection.All, distance: 1 }).tag('book-page-pan')
-      .onActionStart((event: GestureEvent) => this.startPan(event))
-      .onActionUpdate((event: GestureEvent) => this.updatePan(event))
-      .onActionEnd((event: GestureEvent) => this.endPan(event))
-      .onActionCancel(() => this.cancelGesture()))
+    .gestureModifier(this.panGesture)
     .onGestureRecognizerJudgeBegin((_event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
-      if (current.getTag() !== 'book-page-pan') return GestureJudgeResult.CONTINUE;
+      if (current.getTag() !== 'pdf-page-pan') return GestureJudgeResult.CONTINUE;
       this.panRecognizer = current;
-      return this.viewMode === PdfViewMode.Book && this.phase === 0 && this.touchCount <= 1 ?
+      return this.phase === 0 && this.touchCount <= 1 ?
         GestureJudgeResult.CONTINUE : GestureJudgeResult.REJECT;
     })
   }

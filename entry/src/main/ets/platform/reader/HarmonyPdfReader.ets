@@ -47,7 +47,7 @@ export class HarmonyPdfReader implements PdfReader {
     return scroll ? new PdfClarityViewport(scroll.offsetX, scroll.offsetY, scroll.pdfWidth * scale, scroll.pdfHeight * scale,
       scroll.viewWidth, scroll.viewHeight, this.isPageFitted(), fitScale) : new PdfClarityViewport(0, 0, 0, 0, 0, 0, this.isPageFitted(), fitScale);
   }
-  private publishViewport(): void { this.viewportListener?.(this.clarityViewport()); }
+  private publishViewport(): void { if (this.mode === PdfViewMode.Book) this.viewportListener?.(this.clarityViewport()); }
 
   bindPageTransition(animate: (direction: number, commit: () => void) => void, presented: () => void): void {
     this.turnAnimator = animate; this.pagePresented = presented;
@@ -157,7 +157,8 @@ export class HarmonyPdfReader implements PdfReader {
     if (!this.ready || this.closed || !Number.isFinite(zoom)) return;
     this.controller.setPageFit(pdfService.PageFit.FIT_NONE);
     this.manuallyScaled = true;
-    this.setPageDrag(this.mode !== PdfViewMode.Book, this.mode !== PdfViewMode.Book);
+    // 单指平移仅由自有手势提交绝对偏移，避免 SDK 拖动与连续滚动重复改写位置。
+    this.setPageDrag(false, false);
     this.controller.setPageZoom(Math.max(0.5, Math.min(zoom, 5)));
   }
   fitWidth(): void {
@@ -172,7 +173,7 @@ export class HarmonyPdfReader implements PdfReader {
       this.currentZoom = this.controller.getPageZoom();
       this.fittedZoom = this.mode === PdfViewMode.Book ? this.currentZoom : 0;
       this.manuallyScaled = false;
-      this.setPageDrag(this.mode !== PdfViewMode.Book, this.mode !== PdfViewMode.Book);
+      this.setPageDrag(false, false);
       this.controller.goToPage(page);
     } finally { this.configuring = false; }
     this.zoomListener?.(this.controller.getPageZoom());
@@ -249,7 +250,7 @@ export class HarmonyPdfReader implements PdfReader {
       this.manuallyScaled = true;
     }
     this.verticalDrag = undefined; this.horizontalDrag = undefined;
-    this.setPageDrag(!book, !book);
+    this.setPageDrag(false, false);
     this.publishViewport();
   }
 
@@ -271,7 +272,7 @@ export class HarmonyPdfReader implements PdfReader {
     if (resized) {
       let zoom = this.currentZoom;
       // 尺寸变化时校准一次几何所属倍率，兼容视口先于倍率回调；普通平移不轮询 SDK。
-      if (this.ready && !this.configuring) {
+      if (this.mode === PdfViewMode.Book && this.ready && !this.configuring) {
         try {
           const actual = this.controller.getPageZoom();
           if (Number.isFinite(actual) && actual > 0) zoom = actual;
@@ -288,16 +289,16 @@ export class HarmonyPdfReader implements PdfReader {
     this.lastViewport = { offsetX: scroll.offsetX, offsetY: scroll.offsetY, pdfWidth: scroll.pdfWidth,
       pdfHeight: scroll.pdfHeight, viewWidth: scroll.viewWidth, viewHeight: scroll.viewHeight };
     this.scroll = this.lastViewport;
-    this.clarityGeometryValid = true;
-    this.clarityGeometryReusable = true;
+    this.clarityGeometryValid = this.mode === PdfViewMode.Book;
+    this.clarityGeometryReusable = this.mode === PdfViewMode.Book;
     this.publishViewport();
   }
 
   beginPan(): void {
     this.cancelPan();
     const scroll = this.scroll ?? this.lastViewport;
-    if (!this.ready || this.closed || this.mode !== PdfViewMode.Book || !scroll ||
-      (this.fittedZoom > 0 && this.currentZoom <= this.fittedZoom * 1.005)) return;
+    if (!this.ready || this.closed || !scroll ||
+      (this.mode === PdfViewMode.Book && this.fittedZoom > 0 && this.currentZoom <= this.fittedZoom * 1.005)) return;
     const scale = this.viewportZoom > 0 ? this.currentZoom / this.viewportZoom : 1;
     const pan = new PdfPanPosition(scroll.offsetX, scroll.offsetY, scroll.pdfWidth * scale, scroll.pdfHeight * scale,
       scroll.viewWidth, scroll.viewHeight);
@@ -327,7 +328,7 @@ export class HarmonyPdfReader implements PdfReader {
       if (this.lastViewport) {
         this.lastViewport.offsetX = pan.offsetX; this.lastViewport.offsetY = pan.offsetY;
         this.scroll = this.lastViewport;
-        // 缩放后只有同页快照和已提交的偏移能恢复增强几何，不能借用上一页的尺寸。
+        // 同页几何可跟随倍率；已提交的偏移同步到增强层，不能借用上一页的尺寸。
         this.clarityGeometryValid = this.clarityGeometryReusable;
         this.publishViewport();
       }

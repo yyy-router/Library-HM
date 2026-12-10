@@ -15,6 +15,7 @@ const { PdfDocumentState, PdfViewMode } = load('domain/service/PdfReader.js');
 const { PdfBookLayout } = load('domain/model/PdfBookLayout.js');
 const { PdfEdgeGesture } = load('domain/model/PdfEdgeGesture.js');
 const { PdfPanPosition } = load('domain/model/PdfPanPosition.js');
+const { PdfClarityMode } = load('domain/model/PdfClarity.js');
 const { MemoryReaderSettings } = load('data/local/MemoryReaderSettings.js');
 const { MemoryBookshelfRepository } = load('data/local/MemoryBookshelfRepository.js');
 const { ReaderViewModel } = load('features/reader/ReaderViewModel.js');
@@ -594,6 +595,7 @@ test('native PDF adapter loads a local path, restores page after parsing and ena
   const result=await f.driver.open(new LocalBookFile('file:///sandbox/books/test%20file.pdf',100,'PDF'),4,page=>pages.push(page),zoom=>zooms.push(zoom));
   assert.equal(f.state.loads[0],'/sandbox/books/test file.pdf'); assert.equal(result.pageIndex,4); assert.equal(result.pageCount,10);
   assert.equal(f.state.layout,1); assert.equal(f.state.continuous,true); assert.deepEqual(pages,[]);
+  assert.deepEqual(f.state.drags.at(-1),[false,false]);
   f.driver.goToPage(8); f.driver.goToPage(-1); f.driver.goToPage(10); f.driver.setZoom(999); f.driver.fitWidth();
   assert.deepEqual(pages,[8]); assert.deepEqual(zooms,[5,1]); assert.equal(f.state.fits.at(-1),2);
   f.driver.close(); f.driver.close(); f.state.onPage(3); f.state.onZoom(2);
@@ -632,6 +634,50 @@ test('native book mode uses noncontinuous full-page layouts and preserves focus 
   f.driver.setColumns(1,7);assert.equal(f.state.layout,1);assert.equal(f.state.page,7);
   f.driver.setViewMode(PdfViewMode.Pdf,2,7);assert.equal(f.state.layout,1);assert.equal(f.state.continuous,true);assert.equal(f.state.fits.at(-1),2);
   assert.equal(f.state.loads.length,1);f.driver.close();assert.throws(()=>f.driver.setColumns(2),{code:'PDF_VIEW_MODE'});
+});
+
+test('continuous PDF geometry stays cached without publishing enhancement state or reconfiguring zoom and offsets',async()=>{
+  const f=nativePdf(),pages=[],seen=[];f.driver.bindViewport(viewport=>seen.push(viewport));
+  await f.driver.open(book().localFile,0,page=>pages.push(page),()=>{},PdfViewMode.Pdf);
+  const controller=f.driver.controller,reads=f.state.zoomReads,fits=f.state.fits.length,drags=f.state.drags.length;
+  for(let i=0;i<200;i++)f.state.onScroll({offsetX:0,offsetY:i/200,pdfWidth:1000,pdfHeight:1400+i,viewWidth:1000,viewHeight:800});
+  f.state.onPage(2);
+  assert.deepEqual(pages,[2]);assert.equal(seen.length,0);assert.equal(f.state.zoomReads,reads);
+  assert.equal(f.state.fits.length,fits);assert.equal(f.state.drags.length,drags);assert.equal(f.state.offsets.length,0);
+  f.driver.setViewMode(PdfViewMode.Book,1,2);
+  f.state.onScroll({offsetX:0.25,offsetY:0.5,pdfWidth:1000,pdfHeight:1400,viewWidth:1000,viewHeight:800});
+  assert.equal(seen.at(-1).pdfHeight,1400);assert.equal(f.driver.controller,controller);assert.equal(f.state.loads.length,1);
+  f.driver.setViewMode(PdfViewMode.Pdf,1,2);seen.length=0;
+  f.state.onScroll({offsetX:0,offsetY:0.5,pdfWidth:1000,pdfHeight:1500,viewWidth:1000,viewHeight:800});
+  assert.equal(seen.length,0);f.driver.close();
+});
+
+test('continuous PDF pan owns the whole document offset and ignores rounded callbacks while moving',async()=>{
+  const f=nativePdf(),seen=[];f.driver.bindViewport(viewport=>seen.push(viewport));
+  await f.driver.open(book().localFile,3,()=>{},()=>{},PdfViewMode.Pdf);
+  const viewport={offsetX:0,offsetY:0.25,pdfWidth:1000,pdfHeight:20000,viewWidth:1000,viewHeight:800};
+  f.state.onScroll(viewport);const reads=f.state.zoomReads,loads=f.state.loads.length;
+  f.driver.beginPan();f.driver.movePan(100,-1200);f.driver.finishPan();
+  assert.equal(f.state.offset.x,0);assert.equal(f.state.offset.y,0.3125);assert.equal(f.state.offset.refresh,true);
+  f.state.onScroll({...viewport,offsetY:0.3125});f.driver.beginPan();
+  for(let i=1;i<=120;i++){
+    f.driver.movePan(0,-i*10);
+    f.state.onScroll({...viewport,offsetY:0.31+(i%2)/1000});
+  }
+  f.driver.finishPan();assert.equal(f.state.offset.y,0.375);
+  assert.equal(f.state.zoomReads,reads);assert.equal(f.state.loads.length,loads);assert.equal(seen.length,0);
+  assert.deepEqual(f.state.drags.at(-1),[false,false]);f.driver.close();
+});
+
+test('continuous PDF zoom and mode changes cancel late single-finger pan frames',async()=>{
+  const f=nativePdf();await f.driver.open(book().localFile,0,()=>{},()=>{},PdfViewMode.Pdf);
+  const viewport={offsetX:0.5,offsetY:0.25,pdfWidth:3000,pdfHeight:30000,viewWidth:1000,viewHeight:800};
+  f.state.onScroll(viewport);f.driver.beginPan();f.driver.movePan(-500,-600);
+  f.state.onZoom(2);await new Promise(resolve=>setTimeout(resolve,16));assert.equal(f.state.offsets.length,0);
+  f.state.onScroll(viewport);f.driver.beginPan();f.driver.movePan(0,-600);
+  f.driver.setViewMode(PdfViewMode.Book);await new Promise(resolve=>setTimeout(resolve,16));assert.equal(f.state.offsets.length,0);
+  f.driver.setViewMode(PdfViewMode.Pdf);f.state.onScroll(viewport);f.driver.beginPan();f.driver.movePan(0,-600);
+  f.driver.close();await new Promise(resolve=>setTimeout(resolve,16));assert.equal(f.state.offsets.length,0);
 });
 
 for(const zoom of [0.75,1,2])test(`PDF toolbar height changes preserve manual zoom ${zoom}, responsive columns and the page anchor`,async()=>{
@@ -866,7 +912,7 @@ test('deferred native navigation failures reject safely and never update reading
 });
 
 // Execute the actual component event methods with UI dependencies substituted; this is not ArkUI mounting.
-function componentMethods(relative,names) {
+function componentMethods(relative,names,globals={}) {
   const source=fs.readFileSync(path.join('entry/src/main/ets',relative),'utf8').replace('struct ','class ');
   const parsed=ts.createSourceFile('component-methods.ts',source,ts.ScriptTarget.Latest,true);
   const owner=parsed.statements.find(node=>ts.isClassDeclaration(node));
@@ -875,8 +921,61 @@ function componentMethods(relative,names) {
   });
   const script=ts.transpileModule(`class Subject {${methods.join('\n')}}\nSubject`,{
     compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
-  return vm.runInNewContext(script);
+  return vm.runInNewContext(script,globals);
 }
+
+test('continuous PDF touch events keep enhancement idle and release single-finger ownership for native pinch',()=>{
+  const TouchType={Down:0,Up:1,Move:2,Cancel:3};
+  const Subject=componentMethods('platform/reader/HarmonyPdfView.ets',['observeTouch','cancelGesture'],{PdfViewMode,PdfClarityMode,TouchType});
+  const subject=new Subject();subject.viewMode=PdfViewMode.Pdf;subject.clarity=PdfClarityMode.Standard;
+  let writes=0,cancelled=0,recognizerCalls=0;
+  Object.defineProperty(subject,'claritySuspended',{set(){writes++;}});
+  subject.reader={cancelPan(){cancelled++;}};subject.edgeGesture={cancelTouch(){cancelled++;}};
+  const enabled=[];subject.panRecognizer={setEnabled(value){recognizerCalls++;enabled.push(value);}};
+  subject.observeTouch({type:TouchType.Down,touches:[{}]});
+  for(let i=0;i<100;i++)subject.observeTouch({type:TouchType.Move,touches:[{}]});
+  assert.equal(writes,0);assert.equal(cancelled,0);assert.deepEqual(enabled,[true]);
+  subject.observeTouch({type:TouchType.Down,touches:[{},{}]});
+  assert.equal(writes,0);assert.equal(cancelled,2);assert.deepEqual(enabled,[true,false]);
+  subject.viewMode=PdfViewMode.Book;subject.clarity=PdfClarityMode.Off;
+  subject.observeTouch({type:TouchType.Down,touches:[{}]});assert.equal(writes,0);assert.equal(recognizerCalls,3);
+  subject.clarity=PdfClarityMode.Standard;
+  subject.observeTouch({type:TouchType.Move,touches:[{},{}]});assert.equal(writes,1);assert.equal(cancelled,4);
+});
+
+test('continuous PDF pan routes both axes without invoking book edge turns',()=>{
+  const Subject=componentMethods('platform/reader/HarmonyPdfView.ets',['startPan','updatePan','endPan'],{PdfViewMode});
+  const subject=new Subject(),moves=[];subject.viewMode=PdfViewMode.Pdf;subject.phase=0;subject.touchCount=1;
+  let starts=0,ends=0;subject.reader={beginPan(){starts++;},movePan(x,y){moves.push([x,y]);},finishPan(){ends++;}};
+  subject.getUIContext=()=>({vp2px:value=>value*2});
+  subject.edgeGesture=new Proxy({},{get(){throw new Error('Continuous PDF must not run book edge navigation');}});
+  subject.onTurn=()=>{throw new Error('Continuous PDF must scroll without book turns');};
+  subject.startPan({offsetX:10,offsetY:-20});subject.updatePan({offsetX:15,offsetY:-25});subject.endPan({offsetX:20,offsetY:-30});
+  assert.equal(starts,1);assert.equal(ends,1);assert.equal(subject.panIntercepted,false);
+  assert.deepEqual(moves,[[20,-40],[30,-50],[40,-60]]);
+});
+
+test('PDF single-finger gesture has one recognizer and preserves unrelated gestures when reapplied',()=>{
+  const source=fs.readFileSync('entry/src/main/ets/platform/reader/PdfPanGestureModifier.ets','utf8');
+  const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
+  let constructed=0;const module={exports:{}};
+  class Pan {
+    constructor(){constructed++;}
+    tag(value){this.name=value;return this;}
+    onActionStart(callback){this.start=callback;return this;}
+    onActionUpdate(callback){this.update=callback;return this;}
+    onActionEnd(callback){this.end=callback;return this;}
+    onActionCancel(callback){this.cancel=callback;return this;}
+  }
+  vm.runInNewContext(js,{module,exports:module.exports,PanGestureHandler:Pan,PanDirection:{All:0},GesturePriority:{PRIORITY:1},GestureMask:{Normal:0}});
+  const Modifier=module.exports.PdfPanGestureModifier,handlers=new Map([['unrelated',{}]]),calls=[];
+  const event={removeGestureByTag:tag=>handlers.delete(tag),addGesture:handler=>handlers.set(handler.name,handler)};
+  const modifier=()=>new Modifier(e=>calls.push(['start',e]),e=>calls.push(['move',e]),e=>calls.push(['end',e]),()=>calls.push(['cancel']));
+  modifier().applyGesture(event);const pan=handlers.get('pdf-page-pan'),move={offsetX:0,offsetY:100};
+  pan.start(move);pan.update(move);pan.end(move);pan.cancel();assert.equal(calls.length,4);
+  modifier().applyGesture(event);modifier().applyGesture(event);assert.equal(handlers.has('unrelated'),true);
+  assert.equal(handlers.size,2);assert.equal(constructed,3);
+});
 
 test('closing drains pages accepted during pending saves and seals callbacks before returning success',async()=>{
   const f=await fixture(),first=deferred(),last=deferred(),save=f.shelf.saveReadingRecord.bind(f.shelf);
