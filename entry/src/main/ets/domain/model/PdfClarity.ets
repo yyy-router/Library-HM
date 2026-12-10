@@ -25,11 +25,11 @@ export class PdfClarityViewport {
   readonly fitted: boolean;
   readonly fitScale: number;
   constructor(x: number = 0, y: number = 0, width: number = 0, height: number = 0, viewWidth: number = 0, viewHeight: number = 0,
-    fitted: boolean = false, fitScale: number = 1) {
+    fitted: boolean = false, fitScale: number = 0) {
     this.offsetX = x; this.offsetY = y; this.pdfWidth = width; this.pdfHeight = height;
     this.viewWidth = viewWidth; this.viewHeight = viewHeight;
     this.fitted = fitted;
-    this.fitScale = fitScale;
+    this.fitScale = fitScale > 0 ? fitScale : fitted ? 1 : 0;
   }
   isValid(): boolean {
     return [this.offsetX, this.offsetY, this.pdfWidth, this.pdfHeight, this.viewWidth, this.viewHeight].every(Number.isFinite) &&

@@ -139,6 +139,7 @@ export struct HarmonyPdfView {
         HarmonyPdfClarityLayer({ fileUri: this.fileUri, mode: this.viewMode === PdfViewMode.Book ? this.clarity : PdfClarityMode.Off,
           pageIndex: this.pageIndex, pageCount: this.pageCount, columns: this.columns,
           suspended: this.claritySuspended || this.phase !== 0, viewport: this.clarityViewport, darkMode: this.darkMode })
+          .hitTestBehavior(HitTestMode.Transparent)
         if (this.viewMode === PdfViewMode.Book && this.columns === 2) {
           Column().width(1).height('96%').backgroundColor(ReaderTheme.LINE).hitTestBehavior(HitTestMode.None)
         }

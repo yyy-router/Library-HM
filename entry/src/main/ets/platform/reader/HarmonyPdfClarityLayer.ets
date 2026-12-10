@@ -84,18 +84,42 @@ export struct HarmonyPdfClarityLayer {
     this.working = false; this.requestKey = '';
   }
   private canDisplay(): boolean {
-    return this.viewport.isValid() || (this.viewport.fitted && Number.isFinite(this.viewport.fitScale) && this.viewport.fitScale > 0);
+    const viewport = this.viewportForDisplay();
+    return viewport.isValid() || ((viewport.fitted || this.lastViewport?.fitted === true) && this.hasFitScale(viewport));
   }
-  private viewportForDisplay(): PdfClarityViewport { return this.canDisplay() ? this.viewport : this.lastViewport ?? this.viewport; }
+  private hasFitScale(viewport: PdfClarityViewport): boolean { return Number.isFinite(viewport.fitScale) && viewport.fitScale > 0; }
+  private viewportForDisplay(): PdfClarityViewport {
+    if (this.viewport.isValid()) return this.viewport;
+    if (this.frames.length === 0 && !this.viewport.fitted) return this.viewport;
+    const previous = this.lastViewport;
+    if (previous && this.hasFitScale(previous) && this.hasFitScale(this.viewport)) {
+      if (previous.isValid()) {
+        const scale = this.viewport.fitScale / previous.fitScale;
+        return new PdfClarityViewport(previous.offsetX, previous.offsetY, previous.pdfWidth * scale, previous.pdfHeight * scale,
+          previous.viewWidth, previous.viewHeight, this.viewport.fitted, this.viewport.fitScale);
+      }
+      const width = this.totalWidth(), height = this.maxHeight();
+      if (previous.fitted && width > 0 && height > 0 && this.areaWidth > 0 && this.areaHeight > 0) {
+        const scale = Math.min(this.areaWidth / width, this.areaHeight / height) * this.viewport.fitScale;
+        return new PdfClarityViewport(previous.offsetX, previous.offsetY, width * scale, height * scale,
+          this.areaWidth, this.areaHeight, this.viewport.fitted, this.viewport.fitScale);
+      }
+    }
+    return this.viewport.fitted && this.hasFitScale(this.viewport) ? this.viewport : previous ?? this.viewport;
+  }
   private hasEnhancedPage(): boolean {
     return this.mode !== PdfClarityMode.Off && this.frames.length > 0 && (this.canDisplay() || this.lastViewport !== undefined);
   }
   private coverColor(): ResourceColor { return this.mode === PdfClarityMode.Off ? Color.Transparent : ReaderTheme.SURFACE; }
+  private renderScale(): number {
+    const viewport = this.hasFitScale(this.viewport) ? this.viewport : this.lastViewport;
+    return viewport && this.hasFitScale(viewport) ? viewport.fitScale : 1;
+  }
   private renderWidth(): number {
-    return Math.ceil((this.viewport.isValid() ? this.viewport.pdfWidth : this.areaWidth) / this.columns / 128) * 128;
+    return Math.ceil((this.viewport.isValid() ? this.viewport.pdfWidth : this.areaWidth * this.renderScale()) / this.columns / 128) * 128;
   }
   private renderHeight(): number {
-    return Math.ceil((this.viewport.isValid() ? this.viewport.pdfHeight : this.areaHeight) / 128) * 128;
+    return Math.ceil((this.viewport.isValid() ? this.viewport.pdfHeight : this.areaHeight * this.renderScale()) / 128) * 128;
   }
   private sufficientResolution(width: number, height: number, count: number): boolean {
     if (this.frames.length !== count) return false;
@@ -118,7 +142,10 @@ export struct HarmonyPdfClarityLayer {
     if (content !== this.contentKey) {
       this.cancel(); this.contentKey = content; this.contentStarted = Trace.now(); this.lastViewport = undefined; this.failed = false;
     }
-    if (this.canDisplay()) this.lastViewport = this.viewport;
+    const displayViewport = this.viewportForDisplay();
+    if (displayViewport.isValid() || (!this.lastViewport && displayViewport.fitted && this.hasFitScale(displayViewport))) {
+      this.lastViewport = displayViewport;
+    }
     if (!Number.isFinite(this.areaWidth) || !Number.isFinite(this.areaHeight) || this.areaWidth <= 0 || this.areaHeight <= 0 ||
       !this.canDisplay()) { this.clearTimer(); return; }
     const width = this.renderWidth(), height = this.renderHeight(), request = `${content}:${width}:${height}`;
@@ -261,7 +288,8 @@ export struct HarmonyPdfClarityLayer {
         LoadingProgress().width(18).height(18).color(ReaderTheme.BLUE).margin(12).align(Alignment.TopEnd)
       }
     }
-    .width('100%').height('100%').backgroundColor(this.coverColor()).clip(true).hitTestBehavior(HitTestMode.None)
+    // None 仅跳过自身，子节点命中仍可能挡住同级 PDF；Transparent 保证下层参与双指触摸。
+    .width('100%').height('100%').backgroundColor(this.coverColor()).clip(true).hitTestBehavior(HitTestMode.Transparent)
     .onAreaChange((_previous: Area, area: Area) => {
       const width = this.getUIContext().vp2px(Number(area.width)), height = this.getUIContext().vp2px(Number(area.height));
       if (Math.abs(width - this.areaWidth) >= 1 || Math.abs(height - this.areaHeight) >= 1) {

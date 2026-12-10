@@ -40,9 +40,10 @@ export class HarmonyPdfReader implements PdfReader {
 
   bindViewport(listener: (viewport: PdfClarityViewport) => void): void { this.viewportListener = listener; }
   clarityViewport(): PdfClarityViewport {
-    const scroll = this.clarityGeometryValid ? this.scroll : undefined;
+    // 倍率变化只使滚动位置过期，同页几何仍可按所属倍率同步缩放增强图。
+    const scroll = this.clarityGeometryValid ? this.scroll : this.clarityGeometryReusable ? this.lastViewport : undefined;
     const scale = this.viewportZoom > 0 ? this.currentZoom / this.viewportZoom : 1;
-    const fitScale = this.fittedZoom > 0 ? this.currentZoom / this.fittedZoom : 1;
+    const fitScale = this.fittedZoom > 0 ? this.currentZoom / this.fittedZoom : 0;
     return scroll ? new PdfClarityViewport(scroll.offsetX, scroll.offsetY, scroll.pdfWidth * scale, scroll.pdfHeight * scale,
       scroll.viewWidth, scroll.viewHeight, this.isPageFitted(), fitScale) : new PdfClarityViewport(0, 0, 0, 0, 0, 0, this.isPageFitted(), fitScale);
   }

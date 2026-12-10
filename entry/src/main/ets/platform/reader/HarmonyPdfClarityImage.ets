@@ -31,6 +31,7 @@ export struct HarmonyPdfClarityImage {
   build() {
     Image(this.bitmap).width('100%').height('100%').objectFit(ImageFit.Fill)
       .renderGroup(true).invert(this.darkMode ? 0.9 : 0).hueRotate(this.darkMode ? 180 : 0)
-      .draggable(false).onComplete((event) => this.imageReady(event?.loadingStatus)).onError(() => this.onFailure())
+      .draggable(false).hitTestBehavior(HitTestMode.None)
+      .onComplete((event) => this.imageReady(event?.loadingStatus)).onError(() => this.onFailure())
   }
 }

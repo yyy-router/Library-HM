@@ -322,6 +322,35 @@ test('enhancement fallback preserves a manually reduced native fit scale instead
   assert.equal(c.pageOffset(true), 250); assert.ok(Math.abs(c.pageOffset(false) - 700 / 3) < 1e-8);
   c.aboutToDisappear();
 });
+
+for (const columns of [1, 2]) test(`enhancement follows pinch scale from a confirmed fit without scroll geometry: ${columns} column(s)`, async () => {
+  const f = layer(); const c = f.component; c.columns = columns; c.changed(); await f.run();
+  const visible = [...c.frames], width = c.imageWidth(visible[0]), height = c.imageHeight(visible[0]), calls = f.calls.length;
+  c.suspended = true;
+  for (const scale of [1.5, 2, 0.5, 1.25]) {
+    c.viewport = new Viewport(0, 0, 0, 0, 0, 0, scale <= 1, scale); c.changed();
+    assert.equal(c.hasEnhancedPage(), true); assert.equal(showsEnhanced(c), true);
+    assert.ok(Math.abs(c.imageWidth(visible[0]) - width * scale) < 1e-8);
+    assert.ok(Math.abs(c.imageHeight(visible[0]) - height * scale) < 1e-8);
+    assert.equal(c.frames[0], visible[0]);
+    await f.run(); assert.equal(f.calls.length, calls);
+  }
+  assert.ok(c.renderWidth() >= c.displayWidth() / columns);
+  c.suspended = false; c.changed(); await f.run();
+  assert.ok(f.calls.length > calls); c.aboutToDisappear();
+});
+
+test('temporary missing geometry retains same-page placement without treating an unknown scale as page-fit', async () => {
+  const f = layer(); await f.run(); const c = f.component;
+  c.viewport = new Viewport(0.25, 0.5, 2000, 1600, 1000, 800, false, 2); c.changed();
+  c.suspended = true; c.viewport = new Viewport(0, 0, 0, 0, 0, 0, false, 3); c.changed();
+  assert.equal(c.displayWidth(), 3000); assert.equal(c.displayHeight(), 2400);
+  assert.equal(c.pageOffset(true), -500); assert.equal(c.pageOffset(false), -800);
+  c.viewport = new Viewport(); c.changed();
+  assert.equal(c.displayWidth(), 3000); assert.equal(c.viewport.fitScale, 0);
+  c.pageIndex = 0; c.changed();
+  assert.equal(c.hasEnhancedPage(), false); assert.equal(c.lastViewport, undefined); c.aboutToDisappear();
+});
 test('portrait enhancement uses the native page box at the same aspect ratio and preserves pan while zoomed', async () => {
   const f = layer(); const c = f.component; c.columns = 1; c.changed(); await f.run();
   c.areaWidth = 1400; c.areaHeight = 1800; c.viewport = new Viewport(0, 0, 1200, 1600, 1400, 1800, true);
