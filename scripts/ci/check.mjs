@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import JSON5 from 'json5';
 import YAML from 'yaml';
 
-const generated = new Set(['node_modules', 'oh_modules', 'build', '.hvigor', '.preview', '.git', '.local']);
+const generated = new Set(['node_modules', 'oh_modules', 'build', '.cxx', '.externalNativeBuild', '.hvigor', '.preview', '.git', '.local']);
 export async function walk(directory) {
   const result = [];
   for (const item of await readdir(directory, { withFileTypes: true })) {
@@ -201,6 +201,9 @@ export async function checkWorkflows(root) {
     if (path.basename(file) === 'ci.yml') {
       if (!Object.hasOwn(workflow.on, 'push') || !Object.hasOwn(workflow.on, 'pull_request') || workflow.jobs.quality?.name !== 'Quality Gate') problems.push(`${label}: automatic Quality Gate triggers/name must remain stable`);
       if (!workflow.on.pull_request?.types?.includes('edited')) problems.push(`${label}: PR metadata edits must rerun the checks`);
+      if (workflow.jobs.quality?.if || !workflow.jobs.quality?.steps?.some(step => step.run?.includes('npm run test:clarity-native') && !step.if)) {
+        problems.push(`${label}: missing unconditional native pixel step npm run test:clarity-native`);
+      }
       const native = workflow.jobs.harmony;
       if (native?.name !== 'HarmonyOS Gate' || native?.['runs-on'] !== 'ubuntu-24.04' || native.if || native['continue-on-error']) problems.push(`${label}: HarmonyOS Gate must always run on a hosted Ubuntu runner`);
       for (const command of ['bash scripts/ci/setup-harmony.sh', '-Task Install', '-Task Lint', '-Task Build']) {
