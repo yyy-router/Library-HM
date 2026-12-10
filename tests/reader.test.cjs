@@ -969,6 +969,35 @@ test('zooming in without scroll updates scales pan geometry and SDK parameter re
   assert.ok(Math.abs(f.state.offset.x-0.6)<1e-10);assert.ok(Math.abs(f.state.offset.y-0.35)<1e-10);assert.equal(f.state.zoomReads,reads);f.driver.close();
 });
 
+test('clarity geometry restores scaled same-page dimensions after committed panning but never reuses another page snapshot',async()=>{
+  const f=nativePdf(),seen=[];f.driver.bindViewport(viewport=>seen.push(viewport));
+  await f.driver.open(book().localFile,0,()=>{},()=>{},PdfViewMode.Book,1);f.driver.setZoom(2);
+  f.state.onScroll({offsetX:0.5,offsetY:0.5,pdfWidth:2000,pdfHeight:3000,viewWidth:1000,viewHeight:1200});
+  assert.equal(f.driver.clarityViewport().isValid(),true);
+  f.driver.setZoom(3);assert.equal(f.driver.clarityViewport().isValid(),false);
+  f.driver.beginPan();f.driver.movePan(-200,0);f.driver.finishPan();
+  const restored=f.driver.clarityViewport();assert.equal(restored.pdfWidth,3000);assert.equal(restored.pdfHeight,4500);
+  assert.ok(Math.abs(restored.offsetX-0.6)<1e-10);assert.equal(restored.isValid(),true);
+  await f.driver.goToPage(1);assert.equal(f.driver.clarityViewport().isValid(),false);
+  f.driver.beginPan();f.driver.movePan(-100,0);f.driver.finishPan();assert.equal(f.driver.clarityViewport().isValid(),false);
+  f.driver.close();const count=seen.length;f.state.onScroll({});assert.equal(seen.length,count);
+});
+test('clarity viewport retains the native scale below page-fit zoom when no fresh scroll geometry is reported',async()=>{
+  const f=nativePdf();await f.driver.open(book().localFile,0,()=>{},()=>{},PdfViewMode.Book,1);
+  const initial=f.state.zoom;f.driver.setZoom(initial*0.5);
+  const viewport=f.driver.clarityViewport();assert.equal(viewport.isValid(),false);
+  assert.equal(viewport.fitted,true);assert.equal(viewport.fitScale,0.5);f.driver.close();
+});
+test('enhanced pages receive coalesced pan offsets before pointer release without polling the controller',async()=>{
+  const f=nativePdf();await f.driver.open(book().localFile,0,()=>{},()=>{},PdfViewMode.Book,1);f.driver.setZoom(3);
+  f.state.onScroll({offsetX:0.5,offsetY:0.5,pdfWidth:2000,pdfHeight:3000,viewWidth:1000,viewHeight:1200});
+  const seen=[];f.driver.bindViewport(viewport=>seen.push(viewport));const reads=f.state.zoomReads;
+  f.driver.beginPan();f.driver.movePan(-100,-90);await new Promise(resolve=>setTimeout(resolve,20));
+  assert.ok(seen.length>0);assert.ok(Math.abs(seen.at(-1).offsetX-0.6)<1e-10);
+  assert.ok(Math.abs(seen.at(-1).offsetY-0.55)<1e-10);assert.equal(f.state.zoomReads,reads);
+  f.driver.finishPan();f.driver.close();
+});
+
 async function nativeReaderFixture() {
   const selected=book(),shelf=new MemoryBookshelfRepository([selected]),settings=new MemoryReaderSettings();await settings.saveViewMode(PdfViewMode.Book);
   const f=nativePdf(),reader=new ReaderViewModel(shelf,files,settings);await reader.open(selected);await reader.attach(f.driver);await reader.flush();

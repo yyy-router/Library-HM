@@ -4,6 +4,7 @@ import { AppError } from '../../core/error/AppError';
 import { LocalBookFile } from '../../domain/model/LocalBookFile';
 import { PdfDocumentState, PdfReader, PdfViewMode } from '../../domain/service/PdfReader';
 import { PdfPanPosition } from '../../domain/model/PdfPanPosition';
+import { PdfClarityViewport } from '../../domain/model/PdfClarity';
 
 export class HarmonyPdfReader implements PdfReader {
   readonly controller: pdfViewManager.PdfController = new pdfViewManager.PdfController();
@@ -33,6 +34,19 @@ export class HarmonyPdfReader implements PdfReader {
   private horizontalDrag: boolean | undefined;
   private pan: PdfPanPosition | undefined;
   private panTimer: number = -1;
+  private viewportListener: ((viewport: PdfClarityViewport) => void) | undefined;
+  private clarityGeometryValid: boolean = false;
+  private clarityGeometryReusable: boolean = false;
+
+  bindViewport(listener: (viewport: PdfClarityViewport) => void): void { this.viewportListener = listener; }
+  clarityViewport(): PdfClarityViewport {
+    const scroll = this.clarityGeometryValid ? this.scroll : undefined;
+    const scale = this.viewportZoom > 0 ? this.currentZoom / this.viewportZoom : 1;
+    const fitScale = this.fittedZoom > 0 ? this.currentZoom / this.fittedZoom : 1;
+    return scroll ? new PdfClarityViewport(scroll.offsetX, scroll.offsetY, scroll.pdfWidth * scale, scroll.pdfHeight * scale,
+      scroll.viewWidth, scroll.viewHeight, this.isPageFitted(), fitScale) : new PdfClarityViewport(0, 0, 0, 0, 0, 0, this.isPageFitted(), fitScale);
+  }
+  private publishViewport(): void { this.viewportListener?.(this.clarityViewport()); }
 
   bindPageTransition(animate: (direction: number, commit: () => void) => void, presented: () => void): void {
     this.turnAnimator = animate; this.pagePresented = presented;
@@ -60,6 +74,8 @@ export class HarmonyPdfReader implements PdfReader {
         this.cancelPan();
         this.currentZoom = zoom;
         this.scroll = undefined;
+        this.clarityGeometryValid = false;
+        this.publishViewport();
         if (this.ready && !this.configuring) {
           this.manuallyScaled = true;
           onZoom(zoom);
@@ -84,6 +100,7 @@ export class HarmonyPdfReader implements PdfReader {
       const page = Number.isSafeInteger(initialPage) ? Math.max(0, Math.min(initialPage, this.pageCount - 1)) : 0;
       this.controller.goToPage(page);
       this.ready = true;
+      this.publishViewport();
       const current = this.controller.getPageIndex();
       if (!Number.isInteger(current) || current < 0 || current >= this.pageCount) throw new AppError('PDF_PARSE', '无法获取 PDF 页码。');
       const focus = this.mode === PdfViewMode.Book && Math.floor(current / this.columns) === Math.floor(page / this.columns) ? page : current;
@@ -117,6 +134,9 @@ export class HarmonyPdfReader implements PdfReader {
       const commit = (): void => {
         if (!this.ready || this.closed || serial !== this.turnSerial) { finish(false); return; }
         try {
+          this.clarityGeometryValid = false;
+          this.clarityGeometryReusable = false;
+          this.publishViewport();
           this.controller.goToPage(page);
         } catch { finish(false, new AppError('PDF_NAVIGATION', '暂时无法跳转页面，请重试。')); return; }
         try {
@@ -144,6 +164,8 @@ export class HarmonyPdfReader implements PdfReader {
     this.cancelPan();
     const page = this.controller.getPageIndex();
     this.configuring = true;
+    this.clarityGeometryValid = false;
+    this.clarityGeometryReusable = false;
     try {
       this.controller.setPageFit(this.mode === PdfViewMode.Book ? pdfService.PageFit.FIT_PAGE : pdfService.PageFit.FIT_WIDTH);
       this.currentZoom = this.controller.getPageZoom();
@@ -153,6 +175,7 @@ export class HarmonyPdfReader implements PdfReader {
       this.controller.goToPage(page);
     } finally { this.configuring = false; }
     this.zoomListener?.(this.controller.getPageZoom());
+    this.publishViewport();
   }
 
   setViewMode(mode: PdfViewMode, columns: number = this.columns, pageIndex?: number): number {
@@ -208,6 +231,8 @@ export class HarmonyPdfReader implements PdfReader {
 
   private configure(manualZoom?: number): void {
     this.cancelPan();
+    this.clarityGeometryValid = false;
+    this.clarityGeometryReusable = false;
     this.scroll = undefined; this.lastViewport = undefined; this.viewportZoom = 0; this.naturalWidth = 0; this.visibleWidth = 0;
     const book = this.mode === PdfViewMode.Book;
     this.controller.setPageLayout(book && this.columns === 2 ? pdfService.PageLayout.LAYOUT_DOUBLE : pdfService.PageLayout.LAYOUT_SINGLE);
@@ -224,6 +249,7 @@ export class HarmonyPdfReader implements PdfReader {
     }
     this.verticalDrag = undefined; this.horizontalDrag = undefined;
     this.setPageDrag(!book, !book);
+    this.publishViewport();
   }
 
   private setPageDrag(vertical: boolean, horizontal: boolean): void {
@@ -261,6 +287,9 @@ export class HarmonyPdfReader implements PdfReader {
     this.lastViewport = { offsetX: scroll.offsetX, offsetY: scroll.offsetY, pdfWidth: scroll.pdfWidth,
       pdfHeight: scroll.pdfHeight, viewWidth: scroll.viewWidth, viewHeight: scroll.viewHeight };
     this.scroll = this.lastViewport;
+    this.clarityGeometryValid = true;
+    this.clarityGeometryReusable = true;
+    this.publishViewport();
   }
 
   beginPan(): void {
@@ -297,6 +326,9 @@ export class HarmonyPdfReader implements PdfReader {
       if (this.lastViewport) {
         this.lastViewport.offsetX = pan.offsetX; this.lastViewport.offsetY = pan.offsetY;
         this.scroll = this.lastViewport;
+        // 缩放后只有同页快照和已提交的偏移能恢复增强几何，不能借用上一页的尺寸。
+        this.clarityGeometryValid = this.clarityGeometryReusable;
+        this.publishViewport();
       }
     }
     catch { /* 渲染忙时由下一次输入或抬手重新提交，不抛出触摸回调异常。 */ }
@@ -306,6 +338,7 @@ export class HarmonyPdfReader implements PdfReader {
     this.cancelPan();
     this.closed = true; this.ready = false;
     this.turnSerial++; this.turnAnimator = undefined; this.pagePresented = undefined;
+    this.viewportListener = undefined;
     this.pendingNavigation?.(); this.pendingNavigation = undefined;
     // PDFKit 无取消加载接口；等待本次加载结束再释放，不并发释放正在解析的文件。
     if (!this.loading && this.started) this.release();

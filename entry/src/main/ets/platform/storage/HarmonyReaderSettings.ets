@@ -3,6 +3,7 @@ import { common } from '@kit.AbilityKit';
 import { AppError } from '../../core/error/AppError';
 import { ReaderSettingsRepository } from '../../domain/repository/ReaderSettingsRepository';
 import { PdfViewMode } from '../../domain/service/PdfReader';
+import { PdfClarityMode } from '../../domain/model/PdfClarity';
 
 // 仅保存阅读视图偏好；账号及会话仍由 ASSET 管理。
 export class HarmonyReaderSettings implements ReaderSettingsRepository {
@@ -57,6 +58,21 @@ export class HarmonyReaderSettings implements ReaderSettingsRepository {
     return this.run(async () => {
       const value = await (await this.open()).get('epub_font_size', 20);
       return typeof value === 'number' && Number.isInteger(value) && value >= 16 && value <= 32 ? value : 20;
+    });
+  }
+  getPdfClarity(): Promise<PdfClarityMode> {
+    return this.run(async () => {
+      const mode = await (await this.open()).get('pdf_clarity', PdfClarityMode.Off);
+      return mode === PdfClarityMode.Light ? PdfClarityMode.Light : mode === PdfClarityMode.Standard ? PdfClarityMode.Standard : PdfClarityMode.Off;
+    });
+  }
+  savePdfClarity(mode: PdfClarityMode): Promise<void> {
+    return this.run(async () => {
+      if (mode !== PdfClarityMode.Off && mode !== PdfClarityMode.Light && mode !== PdfClarityMode.Standard) throw new AppError('READER_SETTINGS', '清晰度设置无效。');
+      const store = await this.open(), previous = await store.get('pdf_clarity', PdfClarityMode.Off);
+      await store.put('pdf_clarity', mode);
+      try { await store.flush(); }
+      catch { await store.put('pdf_clarity', previous); throw new AppError('READER_SETTINGS', '清晰度设置保存失败。'); }
     });
   }
   saveEpubFontSize(size: number): Promise<void> {

@@ -3,6 +3,8 @@ import { PdfReader, PdfViewMode } from '../../domain/service/PdfReader';
 import { HarmonyPdfReader } from './HarmonyPdfReader';
 import { ReaderTheme } from '../../shared/theme/ReaderTheme';
 import { PdfEdgeGesture } from '../../domain/model/PdfEdgeGesture';
+import { PdfClarityMode, PdfClarityViewport } from '../../domain/model/PdfClarity';
+import { HarmonyPdfClarityLayer } from './HarmonyPdfClarityLayer';
 
 @Component
 export struct HarmonyPdfView {
@@ -13,13 +15,19 @@ export struct HarmonyPdfView {
   onAnimating: (active: boolean) => void = () => {};
   @Prop @Watch('modeChanged') viewMode: PdfViewMode = PdfViewMode.Pdf;
   @Prop @Watch('modeChanged') columns: number = 1;
+  @Prop @Watch('clarityChanged') clarity: PdfClarityMode = PdfClarityMode.Off;
+  @Prop pageIndex: number = 0;
+  @Prop pageCount: number = 0;
+  fileUri: string = '';
+  @State private clarityViewport: PdfClarityViewport = new PdfClarityViewport();
+  @State private claritySuspended: boolean = false;
   @State private turnOffset: number = 0;
   @State private turnAngle: number = 0;
   @State private turnOpacity: number = 1;
   private readonly reader: HarmonyPdfReader = new HarmonyPdfReader();
   private attached: boolean = false;
   private transitionVersion: number = 0;
-  private phase: number = 0;
+  @State private phase: number = 0;
   private readonly edgeGesture: PdfEdgeGesture = new PdfEdgeGesture();
   private settleTimer: number = -1;
   private panPixelsPerVp: number = 1;
@@ -28,6 +36,9 @@ export struct HarmonyPdfView {
   private touchCount: number = 0;
 
   aboutToAppear(): void {
+    this.reader.bindViewport((viewport: PdfClarityViewport) => {
+      if (this.clarity !== PdfClarityMode.Off && this.viewMode === PdfViewMode.Book) this.clarityViewport = viewport;
+    });
     this.reader.bindPageTransition((direction: number, commit: () => void) => this.animateTurn(direction, commit),
       () => this.presentPage());
   }
@@ -38,7 +49,9 @@ export struct HarmonyPdfView {
     this.edgeGesture.cancelTouch();
     this.transitionVersion++; this.phase = 0; this.clearTimer();
     this.turnOffset = 0; this.turnAngle = 0; this.turnOpacity = 1; this.onAnimating(false);
+    this.clarityChanged();
   }
+  private clarityChanged(): void { this.clarityViewport = this.reader.clarityViewport(); }
   private animateTurn(direction: number, commit: () => void): void {
     if (this.viewMode !== PdfViewMode.Book) { commit(); return; }
     const version = ++this.transitionVersion;
@@ -75,6 +88,7 @@ export struct HarmonyPdfView {
   }
 
   private observeTouch(event: TouchEvent): void {
+    this.claritySuspended = event.type !== TouchType.Up && event.type !== TouchType.Cancel;
     this.touchCount = event.touches.length;
     if (event.type === TouchType.Down && event.touches.length === 1) this.panRecognizer?.setEnabled(true);
     if (event.touches.length > 1) {
@@ -122,6 +136,9 @@ export struct HarmonyPdfView {
             this.attached = true;
             this.onReady(this.reader);
           })
+        HarmonyPdfClarityLayer({ fileUri: this.fileUri, mode: this.viewMode === PdfViewMode.Book ? this.clarity : PdfClarityMode.Off,
+          pageIndex: this.pageIndex, pageCount: this.pageCount, columns: this.columns,
+          suspended: this.claritySuspended || this.phase !== 0, viewport: this.clarityViewport, darkMode: this.darkMode })
         if (this.viewMode === PdfViewMode.Book && this.columns === 2) {
           Column().width(1).height('96%').backgroundColor(ReaderTheme.LINE).hitTestBehavior(HitTestMode.None)
         }
