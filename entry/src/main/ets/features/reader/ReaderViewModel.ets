@@ -284,17 +284,18 @@ export class ReaderViewModel {
     if (!this.ready || this.closing || this.closeRequested || this.settingsSaving || this.pageTurning ||
       (mode !== PdfClarityMode.Off && mode !== PdfClarityMode.Light && mode !== PdfClarityMode.Standard) ||
       (mode !== PdfClarityMode.Off && this.viewMode !== PdfViewMode.Book) || (mode === this.clarity && !this.claritySettingsMessage)) return Promise.resolve();
-    const version = this.version;
+    const version = this.version, previous = this.clarity;
     this.clarity = mode; this.settingsSaving = true; this.claritySettingsMessage = '';
     this.clarityWrite = (async (): Promise<void> => {
       try { await this.settings?.savePdfClarity?.(mode); }
       catch {
         if (version !== this.version) return;
-        let saved = PdfClarityMode.Off;
+        let saved = mode === PdfClarityMode.Off ? PdfClarityMode.Off :
+          previous === PdfClarityMode.Off ? mode : previous;
         try {
           const value = await this.settings?.getPdfClarity?.();
-          if (value === PdfClarityMode.Light || value === PdfClarityMode.Standard) saved = value;
-        } catch { /* 无法确认已保存设置时，回到原图。 */ }
+          if (value === PdfClarityMode.Off || value === PdfClarityMode.Light || value === PdfClarityMode.Standard) saved = value;
+        } catch { /* 保存状态不明时保持增强；仅显式关闭才回到原图。 */ }
         if (version === this.version) {
           this.clarity = saved; this.claritySettingsMessage = '清晰度设置保存失败，请重试。';
         }

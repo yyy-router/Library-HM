@@ -243,6 +243,37 @@ test('failed preference writes read back committed state, keep errors sanitized 
   f.settings.savePdfClarity = save; await f.reader.changeClarity(Mode.Standard);
   assert.equal(f.reader.clarity, Mode.Standard); assert.equal(f.reader.claritySettingsMessage, '');
 });
+
+for (const previous of [Mode.Off, Mode.Light, Mode.Standard]) {
+  test(`unconfirmed clarity write failure keeps enhancement active from ${previous}`, async () => {
+    const f = await fixture(); await f.reader.setViewMode(PdfViewMode.Book); await f.reader.changeClarity(previous);
+    const selected = previous === Mode.Light ? Mode.Standard : Mode.Light;
+    f.settings.savePdfClarity = async () => { throw new Error('/private/write'); };
+    f.settings.getPdfClarity = async () => { throw new Error('/private/read'); };
+    await f.reader.changeClarity(selected);
+    assert.equal(f.reader.clarity, previous === Mode.Off ? selected : previous);
+    assert.ok(f.reader.claritySettingsMessage); assert.doesNotMatch(f.reader.claritySettingsMessage, /private/);
+    f.reader.dispose();
+  });
+}
+
+test('explicit clarity Off remains Off when both persistence and recovery fail', async () => {
+  const f = await fixture(); await f.reader.setViewMode(PdfViewMode.Book); await f.reader.changeClarity(Mode.Light);
+  f.settings.savePdfClarity = async () => { throw new Error('write'); };
+  f.settings.getPdfClarity = async () => { throw new Error('read'); };
+  await f.reader.changeClarity(Mode.Off);
+  assert.equal(f.reader.clarity, Mode.Off); assert.ok(f.reader.claritySettingsMessage); f.reader.dispose();
+});
+
+for (const saved of [Mode.Off, Mode.Light, Mode.Standard]) {
+  test(`failed clarity write still respects confirmed saved mode ${saved}`, async () => {
+    const f = await fixture(); await f.reader.setViewMode(PdfViewMode.Book); await f.reader.changeClarity(Mode.Light);
+    f.settings.savePdfClarity = async () => { throw new Error('write'); };
+    f.settings.getPdfClarity = async () => saved;
+    await f.reader.changeClarity(Mode.Standard);
+    assert.equal(f.reader.clarity, saved); assert.ok(f.reader.claritySettingsMessage); f.reader.dispose();
+  });
+}
 test('close drains the clarity setting write and reopening cannot be overwritten by its late failure', async () => {
   const f = await fixture(), gate = deferred(); await f.reader.setViewMode(PdfViewMode.Book);
   f.settings.savePdfClarity = () => gate.promise;
