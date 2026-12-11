@@ -75,7 +75,7 @@
 
 ## 本地执行
 
-使用 Node.js 24–26，在项目根目录执行：
+安装 Node.js 24–26 和 PowerShell 后，在项目根目录执行。脚本回归在 Windows 调用系统自带的 Windows PowerShell 5.1；Linux/macOS 需要安装 PowerShell 7，并确保 `pwsh` 位于 PATH。
 
 ```powershell
 npm ci --ignore-scripts --no-audit --no-fund
@@ -84,7 +84,7 @@ npm run ci
 
 也可以分别执行 `npm run check`、`npm run build:logic` 和 `npm test`。Windows 如果限制运行 `npm.ps1`，将命令中的 `npm` 替换为 `npm.cmd`。
 
-修改 C++ 增强核心后另运行 `npm run test:clarity-native`。参考算法仅保存在 `tests/reference/`，不参与应用构建。此命令需要宿主 C++17 编译器：Linux/macOS 使用 `CXX` 指定的编译器或 `c++`；Windows 使用 Visual Studio C++ Build Tools，由 `vswhere` 定位并初始化 x64 编译环境。产物和日志仅写入 `.local/ci/native-clarity/`。该对照步骤也在 `Quality Gate` 的 Ubuntu runner 中执行；`npm run ci` 本身仍只要求 Node.js 开发工具。
+修改 C++ 增强核心后另运行 `npm run test:clarity-native`。参考算法仅保存在 `tests/reference/`，不参与应用构建。此命令需要宿主 C++17 编译器：Linux/macOS 使用 `CXX` 指定的编译器或 `c++`；Windows 使用 Visual Studio C++ Build Tools，由 `vswhere` 定位并初始化 x64 编译环境。产物和日志仅写入 `.local/ci/native-clarity/`。该对照步骤也在 `Quality Gate` 的 Ubuntu runner 中执行；`npm run ci` 需要上述 Node.js 与 PowerShell 环境，不要求安装鸿蒙 SDK 或宿主 C++ 编译器。
 
 应用使用小型本地 Native 模块 `libpdf_clarity.so`，类型依赖来自 `entry/src/main/cpp/types/libpdf_clarity`，无需下载图像处理库。修改类型声明后先同步鸿蒙依赖。CMake 为 ARM64 和 x86_64 构建模块，ARM64 启用 NEON，其他架构保留通用实现；像素计算显式启用优化并关闭会改变舍入的浮点快速数学优化。完整原生门禁还会编译实际 Node-API 桥接代码。
 
