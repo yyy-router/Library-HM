@@ -24,15 +24,19 @@ function native(relative, sdk, globals = {}, rewrite = source => source) {
 // Production engine and host controller; only PDFKit/ImageKit and thread transport are doubles.
 function rig(options = {}) {
   const state = { documents: 0, loads: [], docReleases: 0, originals: [], bitmaps: [], workers: [], messages: [], replies: [], running: 0, maxRunning: 0,
-    traces: [], clock: 0 };
+    traces: [], clock: 0, pages: [] };
   const traceModule = { HarmonyPdfClarityTrace: { now: () => ++state.clock,
     job: (...args) => state.traces.push(args) } };
   const pdfKit = { pdfService: { ParseResult: { PARSE_SUCCESS: 0 }, PdfMatrix: class {}, PdfDocument: class {
     constructor() { state.documents++; }
     loadDocument(file) { state.loads.push(file); return options.parseFail ? 1 : 0; }
     getPageCount() { return 10; }
-    getPage(pageIndex) { return { getWidth: () => options.pageWidth ?? 2, getHeight: () => options.pageHeight ?? 2,
+    getPage(pageIndex) { const page = { released: false,
+      getWidth() { if(options.pageSizeFail) throw new Error('/private/page'); return options.pageWidth ?? 2; },
+      getHeight: () => options.pageHeight ?? 2,
+      release() { assert.equal(this.released,false); this.released = true; },
       getAreaPixelMap(matrix, width, height) {
+        if(options.rasterFail) throw new Error('/private/raster');
         state.matrix = { ...matrix }; state.size = { width, height }; state.pageIndex = pageIndex;
         const original = { released: false,
           async getImageInfo() { return { size: { width, height }, pixelFormat: options.format ?? 3, alphaType: 1 }; },
@@ -42,7 +46,7 @@ function rig(options = {}) {
             options.afterRead?.(); if (options.rasterGate) await options.rasterGate.promise;
           }, async release() { assert.equal(this.released, false); this.released = true; }
         }; state.originals.push(original); return original;
-      } }; }
+      } }; state.pages.push(page); return page; }
     releaseDocument() { state.docReleases++; }
   } } };
   const imageKit = { image: { AlphaType: { OPAQUE: 1 }, PixelMapFormat: { RGBA_8888: 3, BGRA_8888: 4 },
@@ -75,7 +79,11 @@ function rig(options = {}) {
       this.engine = new HarmonyPdfClarityEngine(); this.pending = Promise.resolve(); this.terminated = false; state.workers.push(this);
     }
     postMessage(command) {
-      state.messages.push(command); this.owner = command.owner;
+      state.messages.push(command);
+      if(command.kind === 'release' && options.releaseSendFailures > 0) {
+        options.releaseSendFailures--; throw new Error('/private/release-send');
+      }
+      this.owner = command.owner;
       this.pending = this.pending.then(async () => {
         state.maxRunning = Math.max(state.maxRunning, ++state.running);
         try {
@@ -89,7 +97,10 @@ function rig(options = {}) {
         } finally { state.running--; }
       }).catch(() => this.onerror?.({}));
     }
-    terminate() { this.terminated = true; this.engine.release(this.owner); this.onexit?.(0); }
+    terminate() {
+      // Thread shutdown frees its current document, independent of the last posted command owner.
+      this.terminated = true; this.engine.release(this.engine.owner); this.onexit?.(0);
+    }
   }
   const rendererModule = native('platform/reader/HarmonyPdfClarityRenderer.ets', {
     '@kit.ArkTS': { worker: { ThreadWorker } }, './HarmonyPdfClarityBitmaps': storeModule, './HarmonyPdfClarityTrace': traceModule,
@@ -106,10 +117,12 @@ for (const format of [3, 4]) test(`worker returns a detached ${format} PixelMap 
   assert.equal(bitmap.pixels[3], 255); assert.ok(bitmap.pixels[0] > 150); assert.ok(bitmap.pixels[4] < 100);
   assert.equal(first.byteLength, 16); assert.equal(f.state.loads[0], '/sandbox/a.pdf');
   assert.equal(f.state.originals[0].released, true); assert.equal(f.state.docReleases, 0);
+  assert.equal(f.state.pages[0].released,true);
   const second = await f.renderer.render('/sandbox/a.pdf', 1, 2, 2, Mode.Standard, () => true);
   assert.equal(f.state.loads.length, 1);
   assert.equal(f.state.traces.filter(trace => trace[1] === 'parse').at(-1)[3], 1);
   assert.notEqual(first.source, second.source); assert.ok(first.source.startsWith('bitmap:'));
+  assert.equal(f.state.pages.length,2); assert.ok(f.state.pages.every(page => page.released));
   f.store.release(first); f.store.release(second); await f.renderer.release();
   assert.equal(f.store.count, 0); assert.equal(bitmap.releasedBy, 'ui'); assert.equal(f.state.docReleases, 1);
   assert.equal(f.state.workers.length, 1); assert.equal(f.state.workers[0].terminated, true);
@@ -122,11 +135,13 @@ for (const [width, height] of [[1200, 1600], [300, 400], [12000, 16000]]) test(`
   assert.equal(frame.pageWidth, 600); assert.equal(frame.pageHeight, 800);
   f.store.release(frame); await f.renderer.release();
 });
-for (const options of [{ parseFail: true }, { format: 99 }, { createFail: true }, { huge: true }]) {
+for (const options of [{ parseFail: true }, { format: 99 }, { createFail: true }, { huge: true },
+  { pageSizeFail: true }, { rasterFail: true }, { nativeFail: true }]) {
   test(`worker failure releases every untransferred bitmap and permits closing: ${JSON.stringify(options)}`, async () => {
     const f = rig(options); await assert.rejects(f.renderer.render('/sandbox/a.pdf', 0, 2, 2, Mode.Light, () => true));
     assert.equal(f.store.count, 0); assert.ok(f.state.originals.every(bitmap => bitmap.released));
     assert.ok(f.state.bitmaps.every(bitmap => bitmap.released && bitmap.owner === 'worker'));
+    assert.ok(f.state.pages.every(page => page.released));
     await f.renderer.release(); assert.equal(f.state.docReleases, 1);
   });
 }
@@ -137,6 +152,63 @@ test('switching owners releases the previous document and a late old-owner close
   assert.equal(f.state.docReleases, 1); await f.renderer.release(); assert.equal(f.state.docReleases, 1);
   assert.equal(f.state.workers[0].terminated, false);
   f.store.release(first); f.store.release(second); await next.release(); assert.equal(f.state.docReleases, 2);
+});
+
+test('last-owner release send failure terminates the idle Worker and an explicit render can restart', async () => {
+  const f = rig({releaseSendFailures:1});
+  const first = await f.renderer.render('/sandbox/a.pdf',0,2,2,Mode.Light,() => true);
+  await f.renderer.release(); assert.equal(f.state.workers[0].terminated,true); assert.equal(f.state.docReleases,1);
+  f.store.release(first); await f.renderer.release(); assert.equal(f.state.docReleases,1);
+  const second = await f.renderer.render('/sandbox/a.pdf',1,2,2,Mode.Light,() => true);
+  assert.equal(f.state.workers.length,2); f.store.release(second); await f.renderer.release();
+  assert.equal(f.state.docReleases,2);
+});
+
+test('release send failure with another owner can be retried without closing the other document', async () => {
+  const f = rig({releaseSendFailures:1}), next = new f.rendererModule.HarmonyPdfClarityRenderer();
+  const first = await f.renderer.render('/sandbox/a.pdf',0,2,2,Mode.Light,() => true);
+  const second = await next.render('/sandbox/b.pdf',0,2,2,Mode.Light,() => true);
+  const owner = f.state.messages[0].owner; await f.renderer.release();
+  assert.equal(f.state.workers[0].terminated,false); assert.equal(f.state.docReleases,1);
+  await f.renderer.release();
+  assert.equal(f.state.messages.filter(message => message.kind === 'release' && message.owner === owner).length,2);
+  assert.equal(f.state.docReleases,1);
+  f.store.release(first); f.store.release(second); await next.release(); assert.equal(f.state.docReleases,2);
+});
+
+test('the next owner operation retries pending document cleanup before opening another book', async () => {
+  const f = rig({releaseSendFailures:1}), next = new f.rendererModule.HarmonyPdfClarityRenderer();
+  const first = await f.renderer.render('/sandbox/a.pdf',0,2,2,Mode.Light,() => true);
+  await assert.rejects(next.render('/sandbox/b.pdf',0,2,2,Mode.Light,() => false));
+  const owner = f.state.messages[0].owner; await f.renderer.release();
+  assert.equal(f.state.docReleases,0); assert.equal(f.state.workers[0].terminated,false);
+  const second = await next.render('/sandbox/b.pdf',0,2,2,Mode.Light,() => true);
+  assert.equal(f.state.messages.filter(message => message.kind === 'release' && message.owner === owner).length,2);
+  assert.equal(f.state.docReleases,1); assert.equal(f.state.workers.length,1);
+  f.store.release(first); f.store.release(second); await next.release(); assert.equal(f.state.docReleases,2);
+});
+
+test('concurrent owner releases each receive an acknowledgment before the Worker terminates', async () => {
+  const f = rig(), next = new f.rendererModule.HarmonyPdfClarityRenderer();
+  const first = await f.renderer.render('/sandbox/a.pdf',0,2,2,Mode.Light,() => true);
+  const second = await next.render('/sandbox/b.pdf',0,2,2,Mode.Light,() => true);
+  const gate = deferred(); f.options.gate = gate;
+  const previousRelease = f.renderer.release(); await turn();
+  const currentRelease = next.release(); gate.resolve(); await Promise.all([previousRelease,currentRelease]);
+  const releases = f.state.messages.filter(message => message.kind === 'release');
+  assert.equal(releases.length,2);
+  assert.ok(releases.every(message => f.state.replies.some(reply => reply.id === message.id && reply.ok)));
+  assert.equal(f.state.docReleases,2); assert.equal(f.state.workers[0].terminated,true);
+  f.store.release(first); f.store.release(second);
+});
+
+test('a failed release with all owners closing resets the Worker holding the latest document', async () => {
+  const f = rig({releaseSendFailures:1}), next = new f.rendererModule.HarmonyPdfClarityRenderer();
+  const first = await f.renderer.render('/sandbox/a.pdf',0,2,2,Mode.Light,() => true);
+  const second = await next.render('/sandbox/b.pdf',0,2,2,Mode.Light,() => true);
+  await Promise.all([f.renderer.release(),next.release()]);
+  assert.equal(f.state.docReleases,2); assert.equal(f.state.workers[0].terminated,true);
+  f.store.release(first); f.store.release(second);
 });
 test('cancellation before execution skips PDF work and cancellation after reading skips PixelMap creation', async () => {
   const gate = deferred(), f = rig({ gate });

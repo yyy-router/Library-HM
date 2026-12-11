@@ -33,6 +33,7 @@ export class HarmonyPdfClarityEngine {
   async render(command: PdfClarityCommand): Promise<PdfClarityReply> {
     const state = new Int32Array(command.signal), cancelled = (): boolean => Atomics.load(state, 0) !== 0;
     let original: image.PixelMap | undefined, processed: image.PixelMap | undefined;
+    let page: pdfService.PdfPage | undefined;
     const start = Trace.now();
     let reply: PdfClarityReply | undefined;
     let outcome: number = 0;
@@ -46,7 +47,8 @@ export class HarmonyPdfClarityEngine {
       Trace.job(command.id, 'parse', loaded - parsing, reused ? 1 : 0);
       if (cancelled()) return { id: command.id, ok: false, code: 'CANCELLED' };
       if (!Number.isSafeInteger(command.pageIndex) || command.pageIndex < 0 || command.pageIndex >= document.getPageCount()) throw new Error('Invalid page');
-      const page = document.getPage(command.pageIndex), pageWidth = page.getWidth(), pageHeight = page.getHeight();
+      page = document.getPage(command.pageIndex);
+      const pageWidth = page.getWidth(), pageHeight = page.getHeight();
       const size = new PdfClaritySize(pageWidth, pageHeight, command.width, command.height), matrix = new pdfService.PdfMatrix();
       matrix.x = 0; matrix.y = 0; matrix.width = size.width; matrix.height = size.height; matrix.rotate = 0;
       original = page.getAreaPixelMap(matrix, size.width, size.height, false, true);
@@ -90,6 +92,7 @@ export class HarmonyPdfClarityEngine {
       const cleanup = Trace.now();
       try { await processed?.release(); } catch { /* 未交付的结果由本线程清理。 */ }
       try { await original?.release(); } catch { /* 清理结束后才回复主线程。 */ }
+      try { page?.release(); } catch { /* 页面独立清理，保留文档供下一页复用。 */ }
       const finished = Trace.now();
       if (reply) reply.workerMs = finished - start;
       Trace.job(command.id, 'cleanup', finished - cleanup);

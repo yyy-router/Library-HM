@@ -13,11 +13,13 @@ class ReplyWaiter {
 let thread: worker.ThreadWorker | undefined;
 let sequence: number = 0, nextOwner: number = 0;
 const owners: Set<number> = new Set<number>();
+const pendingReleases: Set<number> = new Set<number>();
 const waiters: Map<number, ReplyWaiter> = new Map<number, ReplyWaiter>();
 let clarityWork: Promise<void> = Promise.resolve();
 function failWorker(instance: worker.ThreadWorker): void {
   if (thread !== instance) return;
   thread = undefined;
+  pendingReleases.clear();
   waiters.forEach((waiter: ReplyWaiter) => waiter.reject(new Error('Clarity worker failed'))); waiters.clear();
   try { instance.terminate(); } catch { /* 已退出的线程无需重复终止。 */ }
 }
@@ -48,6 +50,26 @@ function send(command: PdfClarityCommand): Promise<PdfClarityReply> {
 function enqueue<T>(operation: () => Promise<T>): Promise<T> {
   const result = clarityWork.then(operation); clarityWork = result.then(() => {}, () => {}); return result;
 }
+// 与渲染共用串行队列；发送失败的清理保留到下一次操作，不终止其他所有者的工作。
+async function releaseDocuments(): Promise<void> {
+  const instance = thread;
+  if (!instance) { pendingReleases.clear(); return; }
+  for (const owner of Array.from(pendingReleases)) {
+    try {
+      const reply = await send({ id: ++sequence, owner: owner, kind: 'release', path: '', pageIndex: 0, width: 0, height: 0,
+        mode: PdfClarityMode.Off, signal: new SharedArrayBuffer(4) });
+      if (!reply.ok) throw new Error('Cannot release clarity document');
+      pendingReleases.delete(owner);
+    } catch {
+      if (owners.size === 0) failWorker(instance);
+      return;
+    }
+  }
+  if (owners.size === 0 && pendingReleases.size === 0 && thread === instance) {
+    thread = undefined;
+    try { instance.terminate(); } catch { /* 文档已确认释放，线程可能已退出。 */ }
+  }
+}
 export class HarmonyPdfClarityRenderer {
   private readonly owner: number = ++nextOwner;
   private readonly signals: Set<Int32Array> = new Set<Int32Array>();
@@ -55,15 +77,10 @@ export class HarmonyPdfClarityRenderer {
   cancel(): void { this.signals.forEach((state: Int32Array) => { Atomics.store(state, 0, 1); }); }
   release(): Promise<void> {
     this.cancel();
-    if (!this.attached) return Promise.resolve();
-    this.attached = false; owners.delete(this.owner);
-    return enqueue(async (): Promise<void> => {
-      if (!thread) return;
-      const reply = await send({ id: ++sequence, owner: this.owner, kind: 'release', path: '', pageIndex: 0, width: 0, height: 0,
-        mode: PdfClarityMode.Off, signal: new SharedArrayBuffer(4) });
-      if (!reply.ok) throw new Error('Cannot release clarity document');
-      if (owners.size === 0 && thread) { const instance = thread; thread = undefined; instance.terminate(); }
-    }).catch(() => {});
+    if (this.attached) {
+      this.attached = false; owners.delete(this.owner); pendingReleases.add(this.owner);
+    } else if (!pendingReleases.has(this.owner)) return Promise.resolve();
+    return enqueue(() => releaseDocuments());
   }
   render(uri: string, pageIndex: number, width: number, height: number, mode: PdfClarityMode,
     current: () => boolean, prefetch: boolean = false): Promise<PdfClarityImage> {
@@ -71,6 +88,7 @@ export class HarmonyPdfClarityRenderer {
     const requested = Trace.now(), id = ++sequence;
     this.attached = true; owners.add(this.owner); this.signals.add(state);
     return enqueue(async (): Promise<PdfClarityImage> => {
+      await releaseDocuments();
       const dispatched = Trace.now();
       Trace.job(id, 'queue', dispatched - requested, prefetch ? 1 : 0);
       if (!current() || Atomics.load(state, 0) !== 0) {
