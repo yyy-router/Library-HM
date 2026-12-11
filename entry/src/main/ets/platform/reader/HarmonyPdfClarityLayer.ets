@@ -149,7 +149,9 @@ export struct HarmonyPdfClarityLayer {
     if (!Number.isFinite(this.areaWidth) || !Number.isFinite(this.areaHeight) || this.areaWidth <= 0 || this.areaHeight <= 0 ||
       !this.canDisplay()) { this.clearTimer(); return; }
     const width = this.renderWidth(), height = this.renderHeight(), request = `${content}:${width}:${height}`;
-    if (this.sufficientResolution(width, height, count)) { this.requestKey = request; this.schedulePrefetch(); return; }
+    if (this.sufficientResolution(width, height, count)) {
+      this.clearTimer(); this.requestKey = request; this.schedulePrefetch(); return;
+    }
     if (request !== this.requestKey) { this.cancel(true); this.requestKey = request; this.failed = false; }
     if (this.traceView === 0) this.beginTrace();
     // 偏移、重复几何和触摸状态不改变位图身份，不取消正在计算的同一页。

@@ -411,6 +411,35 @@ test('returning to a cached page displays enhancement synchronously without anot
   c.pageIndex = 3; c.changed(); assert.equal(c.frames.length, 1); assert.equal(f.calls.length, 2);
   await f.run(); assert.equal(f.calls.length, 2); c.aboutToDisappear();
 });
+
+test('shrinking to sufficient frames clears a queued resolution upgrade instead of rendering again', async () => {
+  let sequence = 0;
+  const f = layer(async (_uri, _page, width, height) => new Frame(`bitmap:timer-${++sequence}`,600,800,width,height)), c = f.component;
+  c.columns = 1; c.areaWidth = 768; c.areaHeight = 1024;
+  c.viewport = new Viewport(0,0,768,1024,768,1024,true,1); c.changed(); await f.run();
+  const visible = c.frames[0], revision = c.session.currentRevision;
+  c.viewport = new Viewport(0,0,1536,2048,768,1024,false,2); c.changed(); assert.ok(c.timer >= 0);
+  const queuedRevision = c.session.currentRevision; assert.ok(queuedRevision > revision);
+  c.viewport = new Viewport(0,0,384,512,768,1024,true,0.5); c.changed();
+  assert.equal(c.timer,-1); assert.equal(c.session.currentRevision,queuedRevision);
+  await f.run(); assert.equal(f.calls.length,1); assert.equal(c.frames[0],visible); c.aboutToDisappear();
+});
+
+test('sufficient frames preserve a useful upgrade that has already started', async () => {
+  const gate = deferred(); let sequence = 0;
+  const f = layer(async (_uri, _page, width, height) => {
+    if (++sequence > 1) await gate.promise;
+    return new Frame(`bitmap:upgrade-${sequence}`,600,800,width,height);
+  }), c = f.component;
+  c.columns = 1; c.areaWidth = 768; c.areaHeight = 1024;
+  c.viewport = new Viewport(0,0,768,1024,768,1024,true,1); c.changed(); await f.run(); const visible = c.frames[0];
+  c.viewport = new Viewport(0,0,1536,2048,768,1024,false,2); c.changed(); await f.run();
+  assert.equal(c.working,true); assert.equal(f.calls.length,2); const revision = c.session.currentRevision;
+  c.viewport = new Viewport(0,0,768,1024,768,1024,true,1); c.changed();
+  assert.equal(c.session.currentRevision,revision); assert.equal(c.working,true); assert.equal(f.calls[1][5](),true);
+  assert.equal(c.frames[0],visible); gate.resolve(); await turn();
+  assert.equal(c.working,false); assert.equal(c.frames[0].pixelWidth,1536); assert.equal(f.calls.length,2); c.aboutToDisappear();
+});
 test('adequate-resolution enhancement is reused when zooming beyond the raster cap or reducing zoom', async () => {
   const f = layer(async () => new Frame('bitmap:AAAA', 600, 800, 1536, 2048)), c = f.component;
   c.columns = 1; c.changed(); await f.run(); const image = c.frames[0];
