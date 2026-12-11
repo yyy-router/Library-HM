@@ -10,7 +10,7 @@ import YAML from 'yaml';
 import JSON5 from 'json5';
 import signing from '../hvigor/local-signing.cjs';
 import importer from '../scripts/signing/import-from-profile.cjs';
-import { checkProject, checkArchitecture, checkFiles, checkWorkflows, inspectText, checkPullRequest } from '../scripts/ci/check.mjs';
+import { checkProject, checkArchitecture, checkFiles, checkWorkflows, inspectText, checkPullRequest, walk } from '../scripts/ci/check.mjs';
 
 const root = process.cwd();
 async function fixture(t) {
@@ -21,7 +21,7 @@ async function fixture(t) {
     if (path.dirname(resolved) !== parent || !path.basename(resolved).startsWith('library-hm-ci-')) throw new Error('Refusing to remove an unexpected fixture path');
     await rm(resolved, { recursive: true, force: true });
   });
-  const ignored = new Set(['build', 'oh_modules', 'node_modules', '.hvigor', '.preview']);
+  const ignored = new Set(['build', 'oh_modules', 'node_modules', '.cxx', '.externalNativeBuild', '.hvigor', '.preview']);
   for (const name of ['AppScope', 'entry', 'hvigor', '.github', 'build-profile.json5', 'oh-package.json5', 'hvigorfile.ts', 'code-linter.json5']) {
     await cp(path.join(root, name), path.join(directory, name), { recursive: true, filter: file => !file.split(path.sep).some(part => ignored.has(part)) });
   }
@@ -32,6 +32,19 @@ test('valid project and JSON5 comments/trailing commas pass', async t => {
   const directory = await fixture(t); const file = path.join(directory, 'build-profile.json5');
   const source = await readFile(file, 'utf8'); await writeFile(file, '// JSON5 fixture\n' + source.replace(/\n}\s*$/, ',\n}\n'));
   assert.deepEqual((await checkProject(directory)).problems, []);
+});
+
+test('CMake generated caches are excluded from source traversal while tracked credentials remain scanned', async t => {
+  const directory = await fixture(t), cache = path.join(directory, 'entry/.cxx');
+  await fsMkdir(cache, { recursive: true });
+  await writeFile(path.join(cache, 'cache.json'), '{ invalid generated cache }  \n');
+  assert.ok(!(await walk(directory)).some(file => file.includes(path.sep + '.cxx' + path.sep)));
+  assert.deepEqual((await checkProject(directory)).problems, []);
+  const git = args => assert.equal(spawnSync('git', args, { cwd: directory }).status, 0);
+  git(['init', '--quiet']); await writeFile(path.join(directory, '.gitignore'), '.cxx/\n');
+  await writeFile(path.join(cache, 'signing.KEY'), '-----BEGIN ' + 'PRIVATE KEY-----\n');
+  git(['add', '-f', '--', 'entry/.cxx/signing.KEY']);
+  assert.ok((await checkFiles(directory)).problems.some(problem => problem.includes('signing.KEY')));
 });
 
 test('file gate scans moved resources and retains credential checks for missing indexed files', async t => {
@@ -328,9 +341,10 @@ test('native checks cannot be skipped or allowed to fail and PR edits trigger re
   const lint = workflow.jobs.harmony.steps.find(step => step.run?.includes('-Task Lint'));
   lint['continue-on-error'] = true;
   workflow.jobs.harmony.steps = workflow.jobs.harmony.steps.filter(step => !step.run?.includes('-Task Build'));
+  workflow.jobs.quality.steps = workflow.jobs.quality.steps.filter(step => !step.run?.includes('test:clarity-native'));
   await writeFile(ci, YAML.stringify(workflow));
   const { problems } = await checkWorkflows(directory);
-  for (const fragment of ['metadata edits', 'must always run', 'ignore failures', '-Task Build']) assert.ok(problems.some(item => item.includes(fragment)));
+  for (const fragment of ['metadata edits', 'must always run', 'ignore failures', '-Task Build', 'test:clarity-native']) assert.ok(problems.some(item => item.includes(fragment)));
 });
 
 test('required remote checks must match the workflow job names and source app', async t => {

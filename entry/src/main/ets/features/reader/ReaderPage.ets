@@ -134,9 +134,9 @@ export struct ReaderPage {
         this.viewportWidth = Number(area.width); this.viewportHeight = Number(area.height);
         if (!this.bookmarksVisible) this.viewModel.updateViewport(this.viewportWidth, this.viewportHeight);
       })
-      if (this.viewModel.ready && (this.viewModel.message || this.viewModel.settingsMessage || this.viewModel.toolbarSettingsMessage)) {
+      if (this.viewModel.ready && (this.viewModel.message || this.viewModel.settingsMessage || this.viewModel.toolbarSettingsMessage || this.viewModel.claritySettingsMessage)) {
         Row({ space: 12 }) {
-          Text(this.viewModel.message || this.viewModel.settingsMessage || this.viewModel.toolbarSettingsMessage)
+          Text(this.viewModel.message || this.viewModel.settingsMessage || this.viewModel.toolbarSettingsMessage || this.viewModel.claritySettingsMessage)
             .fontSize(12).fontColor(ReaderTheme.DANGER).layoutWeight(1)
           if (this.viewModel.saveFailed) this.action('重试保存', () => true, () => { this.viewModel.saveProgress(); })
         }.width('100%').padding({ left: 16, right: 16, top: 10, bottom: 12 }).backgroundColor(ReaderTheme.SURFACE)

@@ -233,6 +233,8 @@ struct Index {
   pdfViewport() {
     ForEach([this.readerViewModel.surfaceVersion], (surface: number) => {
       HarmonyPdfView({ viewMode: this.readerViewModel.viewMode, columns: this.readerViewModel.bookColumns,
+        clarity: this.readerViewModel.clarity, fileUri: this.readerViewModel.book.localFile?.uri || '',
+        pageIndex: this.readerViewModel.pageIndex, pageCount: this.readerViewModel.pageCount,
         onAnimating: (active: boolean) => { if (surface === this.readerViewModel.surfaceVersion) this.readerViewModel.pageTurning = active; },
         onTurn: (direction: number) => this.readerViewModel.turnPage(direction), onReady: (reader: PdfReader) => {
         if (surface === this.readerViewModel.surfaceVersion) this.readerViewModel.attach(reader);

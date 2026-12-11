@@ -11,6 +11,7 @@ import { AppError } from '../../core/error/AppError';
 import { PageBookmark } from '../../domain/model/PageBookmark';
 import { ReaderBookmarksViewModel } from './ReaderBookmarksViewModel';
 import { ReadingTimeService } from '../../domain/service/ReadingTimeTracker';
+import { PdfClarityMode } from '../../domain/model/PdfClarity';
 
 @Observed
 export class ReaderViewModel {
@@ -30,6 +31,8 @@ export class ReaderViewModel {
   settingsMessage: string = '';
   showToolbar: boolean = false;
   toolbarSettingsMessage: string = '';
+  clarity: PdfClarityMode = PdfClarityMode.Off;
+  claritySettingsMessage: string = '';
   pageTurning: boolean = false;
   bookColumns: number = 1;
   invalidLocalFile: LocalBookFile | undefined = undefined;
@@ -52,6 +55,7 @@ export class ReaderViewModel {
   private closing: boolean = false;
   private closeRequested: boolean = false;
   private toolbarWrite: Promise<void> = Promise.resolve();
+  private clarityWrite: Promise<void> = Promise.resolve();
   private readonly readingTime: ReadingTimeService | undefined;
   private readingToken: number | undefined;
 
@@ -75,6 +79,7 @@ export class ReaderViewModel {
     this.invalidLocalFile = undefined;
     this.settingsSaving = false; this.settingsMessage = '';
     this.showToolbar = false; this.toolbarSettingsMessage = '';
+    this.clarity = PdfClarityMode.Off; this.claritySettingsMessage = '';
     this.surfaceVersion++;
     if (!book.hasLocalFile()) {
       this.message = '这本书尚无本地文件，请先在书架下载，或导入本地文件。';
@@ -98,6 +103,8 @@ export class ReaderViewModel {
       if (version !== this.version) return false;
       await this.toolbarWrite;
       if (version !== this.version) return false;
+      await this.clarityWrite;
+      if (version !== this.version) return false;
       const record = await this.repository.getReadingRecord(book.id);
       if (version !== this.version) return false;
       const position = record ? PdfReadingPosition.parse(record.locator) : undefined;
@@ -118,6 +125,16 @@ export class ReaderViewModel {
           this.showToolbar = visible === true;
         } catch {
           if (version === this.version) this.toolbarSettingsMessage = '底部工具栏设置读取失败，暂时隐藏工具栏。';
+        }
+        if (version !== this.version) return false;
+      }
+      if (this.settings?.getPdfClarity) {
+        try {
+          const mode = await this.settings.getPdfClarity();
+          if (version !== this.version) return false;
+          this.clarity = mode === PdfClarityMode.Light || mode === PdfClarityMode.Standard ? mode : PdfClarityMode.Off;
+        } catch {
+          if (version === this.version) this.claritySettingsMessage = '清晰度设置读取失败，暂时显示原图。';
         }
         if (version !== this.version) return false;
       }
@@ -263,6 +280,30 @@ export class ReaderViewModel {
     return this.toolbarWrite;
   }
 
+  changeClarity(mode: PdfClarityMode): Promise<void> {
+    if (!this.ready || this.closing || this.closeRequested || this.settingsSaving || this.pageTurning ||
+      (mode !== PdfClarityMode.Off && mode !== PdfClarityMode.Light && mode !== PdfClarityMode.Standard) ||
+      (mode !== PdfClarityMode.Off && this.viewMode !== PdfViewMode.Book) || (mode === this.clarity && !this.claritySettingsMessage)) return Promise.resolve();
+    const version = this.version, previous = this.clarity;
+    this.clarity = mode; this.settingsSaving = true; this.claritySettingsMessage = '';
+    this.clarityWrite = (async (): Promise<void> => {
+      try { await this.settings?.savePdfClarity?.(mode); }
+      catch {
+        if (version !== this.version) return;
+        let saved = mode === PdfClarityMode.Off ? PdfClarityMode.Off :
+          previous === PdfClarityMode.Off ? mode : previous;
+        try {
+          const value = await this.settings?.getPdfClarity?.();
+          if (value === PdfClarityMode.Off || value === PdfClarityMode.Light || value === PdfClarityMode.Standard) saved = value;
+        } catch { /* 保存状态不明时保持增强；仅显式关闭才回到原图。 */ }
+        if (version === this.version) {
+          this.clarity = saved; this.claritySettingsMessage = '清晰度设置保存失败，请重试。';
+        }
+      } finally { if (version === this.version) this.settingsSaving = false; }
+    })();
+    return this.clarityWrite;
+  }
+
   get hasPreviousPage(): boolean {
     return this.viewMode === PdfViewMode.Book ? PdfBookLayout.start(this.pageIndex, this.bookColumns) > 0 : this.pageIndex > 0;
   }
@@ -344,6 +385,8 @@ export class ReaderViewModel {
     if (forClose) {
       this.closeRequested = true;
       await this.toolbarWrite;
+      if (version !== this.version) return false;
+      await this.clarityWrite;
       if (version !== this.version) return false;
     }
     this.saveProgress();

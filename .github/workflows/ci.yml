@@ -35,6 +35,8 @@ jobs:
         run: npm run check
       - name: Type-check logic and run regression tests
         run: npm test
+      - name: Compare native PDF enhancement pixels against the reference
+        run: npm run test:clarity-native
   harmony:
     name: HarmonyOS Gate
     runs-on: ubuntu-24.04
