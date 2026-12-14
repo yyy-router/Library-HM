@@ -50,6 +50,16 @@ sign-config.json5
 /docs/*
 !/docs/ci.md
 
+# Public product screenshots; keep all other local documentation ignored
+!/docs/screenshots/
+/docs/screenshots/*
+!/docs/screenshots/home.jpeg
+!/docs/screenshots/bookshelf.jpeg
+!/docs/screenshots/details.jpeg
+!/docs/screenshots/pdf-reading.jpeg
+!/docs/screenshots/epub-reading.jpeg
+!/docs/screenshots/pdf-settings.jpeg
+
 # Logs and OS files
 *.log
 .DS_Store
