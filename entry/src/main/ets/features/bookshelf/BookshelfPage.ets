@@ -208,15 +208,21 @@ export struct BookshelfPage {
           .layoutWeight(1)
           Button({ type: ButtonType.Normal }) {
             Row({ space: 8 }) {
-              ReaderIcon({ name: 'plus', iconSize: 19 })
-              Text('导入图书').fontSize(14).fontColor(ReaderTheme.ON_ACCENT)
+              if (this.viewModel.importing) {
+                LoadingProgress().width(19).height(19).color(ReaderTheme.ON_ACCENT)
+              } else {
+                ReaderIcon({ name: 'plus', iconSize: 19 })
+              }
+              Text(this.viewModel.importing ? this.viewModel.importProgress < 0 ? '选择文件' :
+                this.viewModel.importProgress >= 1 ? '正在保存' : `导入中 ${Math.round(this.viewModel.importProgress * 100)}%` : '导入图书')
+                .fontSize(14).fontColor(ReaderTheme.ON_ACCENT)
             }
           }
           .height(46)
           .padding({ left: 20, right: 20 })
           .backgroundColor(ReaderTheme.BLUE)
           .borderRadius(12)
-          .enabled(!this.viewModel.busy)
+          .enabled(!this.viewModel.busy && !this.viewModel.loadFailed && !this.viewModel.removingBookId)
           .onClick(() => { this.viewModel.importBook(); })
         }
         .width('100%')

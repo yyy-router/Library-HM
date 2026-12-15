@@ -46,7 +46,7 @@ export class AppContainer {
     vault: SessionVault = new MemorySessionVault(), imageEncoder?: ImageSourceEncoder,
     bookshelf: BookshelfRepository = new MemoryBookshelfRepository(), files?: BookFileStore,
     readerSettings: ReaderSettingsRepository = new MemoryReaderSettings(), epub?: EpubSource, apiTransport?: HttpTransport,
-    readingTime: ReadingTimeTracker = new ReadingTimeTracker(new MemoryReadingTimeRepository())) {
+    readingTime: ReadingTimeTracker = new ReadingTimeTracker(new MemoryReadingTimeRepository()), importer?: FileImporter) {
     const origin = BookSourceIdentity.normalize(baseUrl);
     const origins = BookSourceIdentity.forOrigin(origin) === BookSourceIdentity.ZLIBRARY ?
       [origin, ...AppConfig.apiOrigins().filter((candidate: string) => candidate !== origin)] : [origin];
@@ -55,7 +55,7 @@ export class AppContainer {
     this.catalog = new EapiBookCatalogRepository(this.api);
     this.bookshelf = bookshelf;
     this.account = new EapiAccountRepository(this.api);
-    this.importer = new UnavailableFileImporter();
+    this.importer = importer ?? new UnavailableFileImporter();
     this.files = files;
     this.readerSettings = readerSettings;
     this.epub = epub;

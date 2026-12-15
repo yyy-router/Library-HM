@@ -13,18 +13,21 @@ import { HarmonyReaderKitSource } from '../../platform/reader/HarmonyReaderKitSo
 import { PersistentReadingTimeRepository } from '../../data/local/PersistentReadingTimeRepository';
 import { ReadingTimeTracker } from '../../domain/service/ReadingTimeTracker';
 import { HarmonyReadingClock } from '../../platform/time/HarmonyReadingClock';
+import { HarmonyFileImporter } from '../../platform/storage/HarmonyFileImporter';
 
 const bookshelfDatabase: HarmonyBookshelfDatabase = new HarmonyBookshelfDatabase();
 const bookFiles: HarmonyBookFileStore = new HarmonyBookFileStore();
 const readerSettings: HarmonyReaderSettings = new HarmonyReaderSettings();
 const epubSource: HarmonyReaderKitSource = new HarmonyReaderKitSource();
+const fileImporter: HarmonyFileImporter = new HarmonyFileImporter(bookFiles);
 
-export function initializeNativeStorage(context: common.Context): void {
+export function initializeNativeStorage(context: common.UIAbilityContext): void {
   bookshelfDatabase.initialize(context); bookFiles.initialize(context); readerSettings.initialize(context); epubSource.initialize(context);
+  fileImporter.initialize(context);
 }
 
 export const appContainer: AppContainer = new AppContainer(new HarmonyHttpTransport(), AppConfig.API_BASE_URL,
   new AssetSessionVault(), new HarmonyImageSourceEncoder(), new PersistentBookshelfRepository(bookshelfDatabase), bookFiles, readerSettings, epubSource,
-  new HarmonyApiHttpTransport(), new ReadingTimeTracker(new PersistentReadingTimeRepository(bookshelfDatabase), new HarmonyReadingClock()));
+  new HarmonyApiHttpTransport(), new ReadingTimeTracker(new PersistentReadingTimeRepository(bookshelfDatabase), new HarmonyReadingClock()), fileImporter);
 
 export function setReadingForeground(active: boolean): void { appContainer.readingTime.setForeground(active); }
