@@ -12,6 +12,7 @@ const output = path.resolve('.local/ci/logic/dist');
 const load = name => require(path.join(output, name));
 const { Book, BookFormat } = load('domain/model/Book.js');
 const { LocalBookFile } = load('domain/model/LocalBookFile.js');
+const { RemoteBookSource } = load('domain/model/RemoteBookSource.js');
 const { ReadingRecord } = load('domain/model/ReadingRecord.js');
 const { BookSnapshot } = load('data/local/BookSnapshot.js');
 const { MemoryBookshelfRepository } = load('data/local/MemoryBookshelfRepository.js');
@@ -159,6 +160,78 @@ test('reimport repairs a missing local file and preserves the book identity and 
   assert.notEqual(model.books[0].localUri, book.localUri); assert.equal(f.names().length, 1);
   assert.equal((await repository.getReadingRecord(book.id)).locator, 'pdf:v1:4:10');
 });
+
+function pause() {
+  let resolve;
+  const promise = new Promise(finish => { resolve = finish; });
+  return { promise, resolve };
+}
+
+const shelfFile = name => new LocalBookFile('/sandbox/books/' + name + '.pdf', 100, 'PDF');
+const localBook = (id, filename = id) => new Book(id, id, '', BookFormat.PDF, '').withLocalFile(shelfFile(filename));
+const remoteBook = () => new Book('remote', 'Remote', '', BookFormat.PDF, '', '', false, '', 0.75, '#E8EEE7', undefined,
+  new RemoteBookSource('https://example.invalid', '42', 'fixture-hash'));
+
+test('a download completed while discarding a duplicate import stays readable on the shelf', async () => {
+  const existing = localBook('existing'), remote = remoteBook();
+  const duplicate = localBook(existing.id, 'copy'), downloaded = shelfFile('downloaded');
+  const repository = new MemoryBookshelfRepository([existing, remote]);
+  const transfer = pause(), discarding = pause(), finishDiscard = pause();
+  const files = { recover: async () => {}, verify: async () => true, release() {},
+    async discard(file) { assert.equal(file.uri, duplicate.localUri); discarding.resolve(); await finishDiscard.promise; } };
+  const model = new BookshelfViewModel(repository, { importBook: async () => duplicate }, { download: () => transfer.promise }, files);
+  await model.load();
+  const card = model.itemFor(remote.id);
+  const downloading = model.downloadBook(remote);
+  const importing = model.importBook();
+  await discarding.promise;
+  transfer.resolve(downloaded);
+  await downloading;
+  finishDiscard.resolve();
+  await importing;
+  assert.equal(model.itemFor(remote.id), card);
+  assert.equal(card.book.localUri, downloaded.uri);
+  assert.equal(model.itemFor(existing.id).book.localUri, existing.localUri);
+});
+
+for (const acknowledgementFailed of [false, true]) {
+  test('import checks missing files and keeps downloads completed during verification, acknowledgement failed=' + acknowledgementFailed, async () => {
+    const missing = localBook('missing'), incoming = localBook('new-book'), remote = remoteBook();
+    const downloaded = shelfFile('downloaded');
+    const repository = new MemoryBookshelfRepository([missing, remote]);
+    const addBook = repository.addBook.bind(repository);
+    if (acknowledgementFailed) repository.addBook = async book => {
+      await addBook(book);
+      throw new Error('database acknowledgement failed');
+    };
+    const transfer = pause(), checking = pause(), finishCheck = pause();
+    let importChecking = false, blocked = false;
+    const files = { recover: async () => {}, discard: async () => {}, release() {}, async verify(file) {
+      if (file.uri !== missing.localUri) return true;
+      if (importChecking && !blocked) {
+        blocked = true;
+        checking.resolve();
+        await finishCheck.promise;
+      }
+      return false;
+    } };
+    const model = new BookshelfViewModel(repository, { importBook: async () => incoming }, { download: () => transfer.promise }, files);
+    await model.load();
+    assert.equal(model.itemFor(missing.id).book.hasLocalFile(), false);
+    const downloading = model.downloadBook(remote);
+    importChecking = true;
+    const importing = model.importBook();
+    const checkedBeforePublication = await Promise.race([checking.promise.then(() => true), importing.then(() => false)]);
+    transfer.resolve(downloaded);
+    await downloading;
+    finishCheck.resolve();
+    await importing;
+    assert.equal(checkedBeforePublication, true);
+    assert.equal(model.itemFor(missing.id).book.hasLocalFile(), false);
+    assert.equal(model.itemFor(incoming.id).book.localUri, incoming.localUri);
+    assert.equal(model.itemFor(remote.id).book.localUri, downloaded.uri);
+  });
+}
 
 for (const scenario of ['reject', 'committed-error', 'unknown']) {
   test('database registration failure only deletes copies confirmed unreferenced: ' + scenario, async t => {

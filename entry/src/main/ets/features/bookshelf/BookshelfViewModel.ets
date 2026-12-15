@@ -54,16 +54,11 @@ export class BookshelfViewModel {
       const books = await this.repository.listBooks();
       const history = await this.repository.listHistory();
       if (this.files) await this.files.recover(books.filter((book: Book) => book.hasLocalFile()).map((book: Book) => book.localFile!));
-      const checked: Book[] = [];
-      let missing = false;
-      for (const book of books) {
-        if (this.files && book.hasLocalFile() && !(await this.files.verify(book.localFile!))) {
-          checked.push(book.asBookmark()); missing = true;
-        } else checked.push(book);
-      }
+      const checked = await this.verifyBookFiles(books);
       if (version !== this.dataVersion) reload = true;
       else {
         this.books = checked; this.history = history; this.applyFilters();
+        const missing = checked.some((book: Book, index: number) => book !== books[index]);
         this.message = missing ? '部分本地文件已丢失或大小变化，可重新下载，阅读历史已保留。' : '';
       }
     } catch (error) {
@@ -110,16 +105,16 @@ export class BookshelfViewModel {
         }
         // 只有确认未被数据库引用时才能删除本次副本；重复导入不覆盖原文件、历史或顺序。
         if (file && this.files && !books.some((item: Book) => item.localFile?.uri === file!.uri)) await this.files.discard(file);
-        this.dataVersion++;
-        this.publishImport(books, book.hasLocalFile() ? duplicate ? '此图书已在书架中，已有阅读记录已保留。' : '本地图书已导入。' :
-          '已添加演示书目，当前没有可阅读的本地文件。');
+        await this.refreshImportedBooks();
+        this.message = book.hasLocalFile() ? duplicate ? '此图书已在书架中，已有阅读记录已保留。' : '本地图书已导入。' :
+          '已添加演示书目，当前没有可阅读的本地文件。';
       }
     } catch (error) {
       if (file && this.files) {
         try {
           const books = registering ? await this.repository.listBooks() : [];
           if (!books.some((item: Book) => item.localFile?.uri === file!.uri)) await this.files.discard(file);
-          else { this.dataVersion++; this.publishImport(books, '图书已保存，请重新加载书架确认。'); }
+          else await this.refreshImportedBooks();
         } catch { /* 登记结果不确定时保留文件，启动恢复依据数据库清理。 */ }
       }
       this.message = error instanceof AppError ? error.message : '导入失败，请稍后重试。';
@@ -131,12 +126,28 @@ export class BookshelfViewModel {
     }
   }
 
-  private publishImport(books: Book[], message: string): void {
-    this.books = books;
-    this.filter = ShelfFilter.All;
-    this.query = '';
-    this.applyFilters();
-    this.message = message;
+  private async verifyBookFiles(books: Book[]): Promise<Book[]> {
+    const checked: Book[] = [];
+    for (const book of books) {
+      if (this.files && book.hasLocalFile() && !await this.files.verify(book.localFile!)) checked.push(book.asBookmark());
+      else checked.push(book);
+    }
+    return checked;
+  }
+
+  private async refreshImportedBooks(): Promise<void> {
+    while (true) {
+      const version = this.dataVersion;
+      const books = await this.verifyBookFiles(await this.repository.listBooks());
+      // 文件检查期间，正在进行的下载仍可完成，旧快照不能覆盖其状态。
+      if (version !== this.dataVersion) continue;
+      this.dataVersion++;
+      this.books = books;
+      this.filter = ShelfFilter.All;
+      this.query = '';
+      this.applyFilters();
+      return;
+    }
   }
 
   setFilter(filter: ShelfFilter): void {
