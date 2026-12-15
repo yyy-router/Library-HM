@@ -21,11 +21,13 @@ export class Book {
   readonly coverBackground: string;
   readonly localFile: LocalBookFile | undefined;
   readonly source: RemoteBookSource | undefined;
+  readonly localCover: string;
 
   constructor(id: string, title: string, author: string, format: BookFormat,
     description: string, localUri: string = '', isDemo: boolean = true,
     coverAsset: string = '', coverAspectRatio: number = 0.75, coverBackground: string = '#E8EEE7',
-    localFile: LocalBookFile | undefined = undefined, source: RemoteBookSource | undefined = undefined) {
+    localFile: LocalBookFile | undefined = undefined, source: RemoteBookSource | undefined = undefined,
+    localCover: string = '') {
     this.id = id;
     this.title = title;
     this.author = author;
@@ -38,6 +40,7 @@ export class Book {
     this.coverBackground = coverBackground;
     this.localFile = localFile;
     this.source = source;
+    this.localCover = localCover;
   }
 
   hasLocalFile(): boolean {
@@ -69,17 +72,17 @@ export class Book {
       author === this.author && description === this.description && format === this.format) return this;
     return new Book(this.id, this.title, author, format, description, this.localUri, this.isDemo,
       this.coverAsset, this.coverAspectRatio, this.coverBackground, this.localFile,
-      new RemoteBookSource(source.origin, source.id, hash, coverUrl, extension, source.sourceId));
+      new RemoteBookSource(source.origin, source.id, hash, coverUrl, extension, source.sourceId), this.localCover);
   }
 
   asBookmark(): Book {
     return new Book(this.id, this.title, this.author, this.format, this.description, '', this.isDemo,
-      this.coverAsset, this.coverAspectRatio, this.coverBackground, undefined, this.source);
+      this.coverAsset, this.coverAspectRatio, this.coverBackground, undefined, this.source, this.localCover);
   }
 
   withLocalFile(file: LocalBookFile): Book {
     const format = file.format === 'PDF' ? BookFormat.PDF : file.format === 'EPUB' ? BookFormat.EPUB : this.format;
     return new Book(this.id, this.title, this.author, format, this.description, file.uri, false,
-      this.coverAsset, this.coverAspectRatio, this.coverBackground, file, this.source);
+      this.coverAsset, this.coverAspectRatio, this.coverBackground, file, this.source, this.localCover);
   }
 }

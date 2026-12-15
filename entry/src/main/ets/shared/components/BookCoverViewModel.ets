@@ -12,6 +12,12 @@ export class BookCoverViewModel {
   private pending: boolean = false;
 
   update(book: Book, repository: CoverImageRepository | undefined): void {
+    if (book.localCover) {
+      this.version++;
+      this.bookId = book.id; this.url = ''; this.loadedUrl = ''; this.repository = undefined;
+      this.pending = false; this.image = book.localCover;
+      return;
+    }
     const url = book.coverAsset ? '' : book.source?.coverUrl || '';
     const sameBook = this.bookId === book.id;
     const sameRequest = sameBook && this.url === url && this.repository === repository;
