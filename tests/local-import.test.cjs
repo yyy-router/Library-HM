@@ -208,6 +208,26 @@ test('EPUB metadata recognizes EPUB 2/3 covers, namespaces and Unicode without r
   assert.throws(() => EpubImportMetadata.parse('x'.repeat(512 * 1024 + 1), 'book.opf'));
 });
 
+test('OPF comments and CDATA cannot replace the actual metadata and cover manifest', () => {
+  const opf = '<?xml version="1.0"?><opf:package xmlns:opf="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">' +
+    '<!-- <metadata><dc:title>Old draft</dc:title></metadata> -->' +
+    '<!-- <manifest><item properties="cover-image" media-type="image/jpeg" href="old.jpg"/></manifest> -->' +
+    '<opf:metadata><extra><![CDATA[<manifest><item/></manifest>]]></extra>' +
+    '<dc:title>New <!-- draft --> <em>title</em><![CDATA[ <final>]]></dc:title><dc:creator>A &amp; B</dc:creator></opf:metadata>' +
+    '<opf:manifest><opf:item properties="image cover-image" media-type="image/jpeg" href="covers/new.jpg"/></opf:manifest></opf:package>';
+  const info = EpubImportMetadata.parse(opf, 'OPS/book.opf');
+  assert.equal(info.title, 'New title <final>');
+  assert.equal(info.author, 'A & B');
+  assert.equal(info.coverPath, 'OPS/covers/new.jpg');
+});
+
+test('incomplete OPF markup is rejected so the importer can fall back to the filename', () => {
+  for (const opf of ['<package><metadata></package>', '<package><metadata><meta name /></metadata></package>',
+    '<package><metadata><!-- incomplete comment</metadata></package>']) {
+    assert.throws(() => EpubImportMetadata.parse(opf, 'OPS/book.opf'), /Invalid metadata XML/);
+  }
+});
+
 test('local thumbnails survive metadata round-trip and avoid network cover requests', async () => {
   const file = new LocalBookFile('/sandbox/books/book.pdf', 100, 'PDF');
   const book = new Book('local:sha256:a', '本地图书', '', BookFormat.PDF, '', file.uri, false, '', 0.75, '#E8EEE7', file, undefined, cover);
