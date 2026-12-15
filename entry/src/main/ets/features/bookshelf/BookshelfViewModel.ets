@@ -15,6 +15,8 @@ export class BookshelfViewModel {
   books: Book[] = [];
   history: ReadingRecord[] = [];
   busy: boolean = false;
+  importing: boolean = false;
+  importProgress: number = -1;
   message: string = '';
   query: string = '';
   filter: ShelfFilter = ShelfFilter.All;
@@ -32,6 +34,7 @@ export class BookshelfViewModel {
   private readonly downloadCompletions: Map<string, Promise<void>> = new Map<string, Promise<void>>();
   private readonly files: BookFileStore | undefined;
   private dataVersion: number = 0;
+  private importVersion: number = 0;
   private readonly items: Map<string, BookItemViewModel> = new Map<string, BookItemViewModel>();
 
   constructor(repository: BookshelfRepository, importer: FileImporter, downloader: BookDownloader, files?: BookFileStore) {
@@ -73,25 +76,67 @@ export class BookshelfViewModel {
   }
 
   async importBook(): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || this.loadFailed || this.removingBookId) return;
     this.busy = true;
+    this.importing = true;
+    this.importProgress = -1;
     this.message = '';
+    const version = ++this.importVersion;
+    let file: LocalBookFile | undefined;
+    let registering = false;
     try {
-      const book = await this.importer.importBook();
+      const book = await this.importer.importBook((progress: number) => {
+        if (version === this.importVersion && this.importing && Number.isFinite(progress)) this.importProgress = Math.max(0, Math.min(1, progress));
+      });
       if (book) {
-        await this.repository.addBook(book);
-        this.books = await this.repository.listBooks();
-        this.filter = ShelfFilter.All;
-        this.query = '';
-        this.applyFilters();
-        this.message = book.hasLocalFile() ? '本地图书已导入。' :
-          '已添加演示书目，真实文件导入尚未接入，当前没有可阅读的本地文件。';
+        file = book.localFile;
+        if ((!book.isDemo && !file) || (file && (!book.hasLocalFile() || (this.files && !await this.files.verify(file))))) {
+          throw new AppError('IMPORT_FILE', '导入文件未完整保存，请重新选择。');
+        }
+        let books = await this.repository.listBooks();
+        let existing = books.find((item: Book) => item.collectionKey === book.collectionKey);
+        const duplicate = existing !== undefined;
+        if (!existing) {
+          registering = true;
+          await this.repository.addBook(book);
+          books = await this.repository.listBooks();
+          existing = books.find((item: Book) => item.collectionKey === book.collectionKey);
+          if (!existing) throw new AppError('IMPORT_SAVE', '未能确认图书已保存，请重新加载书架。');
+        }
+        if (file && (!existing.hasLocalFile() || (this.files && !await this.files.verify(existing.localFile!)))) {
+          registering = true;
+          await this.repository.saveLocalFile(existing.id, file);
+          books = await this.repository.listBooks();
+        }
+        // 只有确认未被数据库引用时才能删除本次副本；重复导入不覆盖原文件、历史或顺序。
+        if (file && this.files && !books.some((item: Book) => item.localFile?.uri === file!.uri)) await this.files.discard(file);
+        this.dataVersion++;
+        this.publishImport(books, book.hasLocalFile() ? duplicate ? '此图书已在书架中，已有阅读记录已保留。' : '本地图书已导入。' :
+          '已添加演示书目，当前没有可阅读的本地文件。');
       }
     } catch (error) {
+      if (file && this.files) {
+        try {
+          const books = registering ? await this.repository.listBooks() : [];
+          if (!books.some((item: Book) => item.localFile?.uri === file!.uri)) await this.files.discard(file);
+          else { this.dataVersion++; this.publishImport(books, '图书已保存，请重新加载书架确认。'); }
+        } catch { /* 登记结果不确定时保留文件，启动恢复依据数据库清理。 */ }
+      }
       this.message = error instanceof AppError ? error.message : '导入失败，请稍后重试。';
     } finally {
+      if (file) this.files?.release(file);
+      this.importing = false;
+      this.importProgress = -1;
       this.busy = false;
     }
+  }
+
+  private publishImport(books: Book[], message: string): void {
+    this.books = books;
+    this.filter = ShelfFilter.All;
+    this.query = '';
+    this.applyFilters();
+    this.message = message;
   }
 
   setFilter(filter: ShelfFilter): void {
@@ -103,6 +148,7 @@ export class BookshelfViewModel {
     const current = this.books.find((item: Book) => item.id === book.id);
     if (!current || this.busy || this.loadFailed || this.removingBookId === book.id || current.hasLocalFile() ||
       this.operations.has(book.id)) return;
+    if (!current.source && !current.isDemo) { await this.importBook(); return; }
     const signal = new CancellationToken();
     let finish: () => void = () => {};
     const completion = new Promise<void>((resolve) => { finish = resolve; });

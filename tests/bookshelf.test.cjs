@@ -105,6 +105,28 @@ const activityBook=(id,title=id,format=BookFormat.PDF)=>new Book('activity:'+id,
 const shelfView=repository=>new BookshelfViewModel(repository,{importBook:async()=>undefined},{});
 const bookIds=books=>Array.from(books,item=>item.id);
 
+test('local import persists thumbnails and duplicate/repair operations preserve SQLite activity and history', async t => {
+  const f = fixture(t), repository = f.createRepository();
+  const cover = 'data:image/jpeg;base64,/9j/2Q==';
+  const local = path => new Book('local:sha256:fixed', 'Imported', 'Author', BookFormat.PDF, '', path, false,
+    '', 0.75, '#E8EEE7', new LocalBookFile(path, 100, 'PDF'), undefined, cover);
+  let selected = local('/sandbox/books/first.pdf'); const removed = [];
+  const files = { verify: async file => file.uri !== '/sandbox/books/missing.pdf', discard: async file => removed.push(file.uri), release() {} };
+  const model = new BookshelfViewModel(repository, { importBook: async () => selected }, {}, files);
+  await model.importBook(); const imported = model.books[0];
+  await repository.saveReadingRecord(new ReadingRecord(imported, 0.6, 'pdf:v1:5:10', 1000));
+  await repository.addBook(activityBook('newer')); const order = bookIds(await repository.listBooks());
+  selected = local('/sandbox/books/duplicate.pdf'); await model.importBook();
+  assert.deepEqual(bookIds(model.books), order); assert.deepEqual(removed, ['/sandbox/books/duplicate.pdf']);
+  assert.equal((await repository.getReadingRecord(imported.id)).locator, 'pdf:v1:5:10');
+  await repository.saveLocalFile(imported.id, new LocalBookFile('/sandbox/books/missing.pdf', 100, 'PDF'));
+  selected = local('/sandbox/books/repaired.pdf'); await model.importBook();
+  assert.deepEqual(bookIds(model.books), order); assert.equal(model.books[1].localUri, selected.localUri);
+  f.close(); const reopened = f.createRepository();
+  assert.equal((await reopened.listBooks())[1].localCover, cover);
+  assert.equal((await reopened.getReadingRecord(imported.id)).progress, 0.6);
+});
+
 test('default bookshelf interleaves new collections and actual reading, retains card identities and survives reopening',async t=>{
   const f=fixture(t);let now=2000;const shelf=f.createRepository(()=>now),model=shelfView(shelf);
   const a=activityBook('a','Gamma'),b=activityBook('b','Alpha'),c=activityBook('c','Beta');

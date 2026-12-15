@@ -30,6 +30,7 @@ export struct BookItem {
 
   private actionLabel(): string {
     if (this.viewModel.book.hasLocalFile()) return this.viewModel.progress > 0 ? '继续阅读' : '开始阅读';
+    if (!this.viewModel.book.source && !this.viewModel.book.isDemo) return '重新导入';
     if (this.viewModel.download.state === DownloadState.Saving) return '正在保存';
     if (this.viewModel.download.state === DownloadState.Canceling) return '正在取消';
     if (this.viewModel.download.state === DownloadState.Downloading) return this.viewModel.download.progress < 0 ?
@@ -70,7 +71,7 @@ export struct BookItem {
         Blank()
         Row() {
           Text(this.viewModel.progress >= 1 ? '已读完' : this.viewModel.progress > 0 ? `已读 ${Math.round(this.viewModel.progress * 100)}%` :
-            this.viewModel.book.hasLocalFile() ? '还未翻开' : '未下载')
+            this.viewModel.book.hasLocalFile() ? '还未翻开' : !this.viewModel.book.source && !this.viewModel.book.isDemo ? '文件缺失' : '未下载')
             .fontSize(12)
             .fontColor(this.viewModel.progress > 0 ? ReaderTheme.BLUE : ReaderTheme.MUTED)
             .layoutWeight(1)
@@ -128,6 +129,7 @@ export struct BookItem {
       return { builder: () => { this.draggingBookPreview(); } };
     })
     .onDragEnd(() => this.onDragBookEnd())
-    .accessibilityDescription(this.viewModel.book.hasLocalFile() ? '已有本地文件' : '已收藏，下载后可阅读')
+    .accessibilityDescription(this.viewModel.book.hasLocalFile() ? '已有本地文件' :
+      !this.viewModel.book.source && !this.viewModel.book.isDemo ? '本地文件缺失，请重新导入' : '已收藏，下载后可阅读')
   }
 }
