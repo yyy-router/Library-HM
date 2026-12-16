@@ -3,6 +3,8 @@ import { ReadingTimeService } from '../../domain/service/ReadingTimeTracker';
 import { LocalBookFile } from '../../domain/model/LocalBookFile';
 import { ReadingRecord } from '../../domain/model/ReadingRecord';
 import { EpubReadingPosition } from '../../domain/model/EpubReadingPosition';
+import { EpubBookmark } from '../../domain/model/EpubBookmark';
+import { EpubBookmarksViewModel } from './EpubBookmarksViewModel';
 import { EpubDocument, EpubReader, EpubSource, EpubTocItem } from '../../domain/service/EpubReader';
 import { BookshelfRepository } from '../../domain/repository/BookshelfRepository';
 import { ReaderSettingsRepository } from '../../domain/repository/ReaderSettingsRepository';
@@ -31,6 +33,7 @@ export class EpubReaderViewModel {
   toc: EpubTocItem[] = [];
   surfaceVersion: number = 0;
   invalidLocalFile: LocalBookFile | undefined;
+  readonly bookmarks: EpubBookmarksViewModel;
   private document: EpubDocument | undefined;
   private driver: EpubReader | undefined;
   private position: EpubReadingPosition | undefined;
@@ -56,6 +59,7 @@ export class EpubReaderViewModel {
     source?: EpubSource, settings?: ReaderSettingsRepository, readingTime?: ReadingTimeService) {
     this.repository = repository; this.files = files; this.source = source; this.settings = settings;
     this.readingTime = readingTime;
+    this.bookmarks = new EpubBookmarksViewModel(repository);
   }
 
   async open(book: Book): Promise<boolean> {
@@ -183,6 +187,31 @@ export class EpubReaderViewModel {
     } finally { if (version === this.version && navigation === this.navigation) this.navigating = false; }
   }
   goToToc(item: EpubTocItem): Promise<boolean> { return this.navigate(item.path, item.domPos); }
+
+  get canOpenBookmarks(): boolean {
+    return this.ready && !this.renderFailed && !this.navigating && !this.settingsSaving && !this.closing && !this.closeRequested &&
+      this.position !== undefined && !!EpubBookmark.locatorFor(this.position);
+  }
+
+  openBookmarks(): boolean {
+    if (!this.canOpenBookmarks || !this.position) return false;
+    const title = (this.chapterTitle.trim() || this.book.title.trim() || '当前位置').slice(0, EpubBookmark.MAX_TITLE_LENGTH);
+    this.bookmarks.open(this.book.id, EpubBookmark.locatorFor(this.position), title);
+    return true;
+  }
+
+  hasBookmarkChapter(mark: EpubBookmark): boolean {
+    if (mark.bookId !== this.book.id) return false;
+    const position = EpubReadingPosition.parse(mark.locator);
+    return position !== undefined && !!position.domPos && !!this.document?.chapters.some((chapter) => chapter.path === position.path);
+  }
+
+  goToBookmark(mark: EpubBookmark): Promise<boolean> {
+    if (mark.bookId !== this.book.id) return Promise.resolve(false);
+    const position = EpubReadingPosition.parse(mark.locator);
+    if (!position?.domPos) return Promise.resolve(false);
+    return this.navigate(position.path, position.domPos);
+  }
   turnPage(next: boolean): void {
     if (!this.ready || this.closing || this.closeRequested || this.navigating || this.settingsSaving) return;
     try { this.driver?.turnPage(next); }
@@ -301,6 +330,7 @@ export class EpubReaderViewModel {
   }
   detach(driver: EpubReader): void { if (driver === this.driver) this.dispose(); }
   dispose(): void {
+    this.bookmarks.close();
     this.pauseReadingTime();
     this.saveProgress(); this.version++; this.navigation++;
     this.driver?.close(); this.driver = undefined;

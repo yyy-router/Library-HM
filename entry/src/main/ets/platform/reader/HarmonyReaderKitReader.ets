@@ -123,7 +123,7 @@ export class HarmonyReaderKitReader implements EpubReader {
     // 章节读完后恢复到已展示的最后字符，避免页首重排对齐到前一页而回退进度。
     const anchor = fraction === 1 ? data.endDomPos : data.startDomPos;
     const actual = new EpubReadingPosition(spine.idRef, anchor, fraction,
-      Number.isSafeInteger(offset) && offset >= 0 ? offset : 0);
+      Number.isSafeInteger(offset) && offset >= 0 ? offset : 0, data.startDomPos);
     if (!actual.isValid()) return;
     this.position = actual; this.changed(actual); this.pending?.(actual);
     if (this.appliedLayoutRevision !== this.layoutRevision) this.scheduleLayout(0);

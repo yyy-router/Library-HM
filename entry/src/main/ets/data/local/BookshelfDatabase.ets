@@ -14,6 +14,15 @@ export const BOOKSHELF_DELETE_HISTORY: string = 'CREATE TRIGGER IF NOT EXISTS sh
 export const BOOKSHELF_DELETE_BOOKMARKS: string = 'CREATE TRIGGER IF NOT EXISTS shelf_books_delete_bookmarks ' +
   'AFTER DELETE ON shelf_books BEGIN DELETE FROM page_bookmarks WHERE book_id = OLD.book_id; END';
 
+export const BOOKSHELF_DELETE_EPUB_BOOKMARKS: string = 'CREATE TRIGGER IF NOT EXISTS shelf_books_delete_epub_bookmarks ' +
+  'AFTER DELETE ON shelf_books BEGIN DELETE FROM epub_bookmarks WHERE book_id = OLD.book_id; END';
+
+export const BOOKSHELF_EPUB_BOOKMARK_SCHEMA: string[] = [
+  'CREATE TABLE IF NOT EXISTS epub_bookmarks (book_id TEXT NOT NULL, locator TEXT NOT NULL, title TEXT NOT NULL, ' +
+    'note TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(book_id, locator))',
+  BOOKSHELF_DELETE_EPUB_BOOKMARKS
+];
+
 // 收藏与阅读共用递增顺序，每本书只保留最近一次活动；与原始写入处于同一事务。
 export const BOOKSHELF_ACTIVITY_TRIGGERS: string[] = [
   'CREATE TRIGGER IF NOT EXISTS shelf_books_activity_insert AFTER INSERT ON shelf_books ' +

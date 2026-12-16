@@ -6,6 +6,8 @@ import { BookSearchPage } from '../../domain/model/BookSearchPage';
 import { LocalBookFile } from '../../domain/model/LocalBookFile';
 import { ReadingRecord } from '../../domain/model/ReadingRecord';
 import { PageBookmark } from '../../domain/model/PageBookmark';
+import { EpubBookmark } from '../../domain/model/EpubBookmark';
+import { MemoryEpubBookmarks } from '../local/MemoryEpubBookmarks';
 import { AccountRepository } from '../../domain/repository/AccountRepository';
 import { BookCatalogRepository } from '../../domain/repository/BookCatalogRepository';
 import { BookshelfRepository } from '../../domain/repository/BookshelfRepository';
@@ -37,6 +39,7 @@ export class DemoBookshelfRepository implements BookshelfRepository {
   private books: Book[] = createDemoBooks().slice(0, 8);
   private readonly history: Map<string, ReadingRecord> = new Map<string, ReadingRecord>();
   private readonly pageBookmarks: Map<string, PageBookmark[]> = new Map<string, PageBookmark[]>();
+  private readonly epubBookmarks = new MemoryEpubBookmarks();
 
   constructor(withSampleHistory: boolean = true) {
     if (withSampleHistory) {
@@ -61,6 +64,7 @@ export class DemoBookshelfRepository implements BookshelfRepository {
     this.books = this.books.filter((item: Book) => item.id !== bookId);
     this.history.delete(bookId);
     this.pageBookmarks.delete(bookId);
+    this.epubBookmarks.clear(bookId);
     return book;
   }
 
@@ -122,6 +126,12 @@ export class DemoBookshelfRepository implements BookshelfRepository {
   async removePageBookmark(bookId: string, pageIndex: number): Promise<void> {
     this.pageBookmarks.set(bookId, (this.pageBookmarks.get(bookId) ?? []).filter((item: PageBookmark) => item.pageIndex !== pageIndex));
   }
+
+  async listEpubBookmarks(bookId: string): Promise<EpubBookmark[]> { return this.epubBookmarks.list(bookId); }
+  async saveEpubBookmark(bookId: string, locator: string, title: string, note: string): Promise<EpubBookmark> {
+    return this.epubBookmarks.save(this.books.find((book: Book) => book.id === bookId), locator, title, note);
+  }
+  async removeEpubBookmark(bookId: string, locator: string): Promise<void> { this.epubBookmarks.remove(bookId, locator); }
 }
 
 export class DemoAccountRepository implements AccountRepository {

@@ -3,12 +3,15 @@ import { Book } from '../../domain/model/Book';
 import { LocalBookFile } from '../../domain/model/LocalBookFile';
 import { ReadingRecord } from '../../domain/model/ReadingRecord';
 import { PageBookmark } from '../../domain/model/PageBookmark';
+import { EpubBookmark } from '../../domain/model/EpubBookmark';
+import { MemoryEpubBookmarks } from './MemoryEpubBookmarks';
 import { BookshelfRepository } from '../../domain/repository/BookshelfRepository';
 
 export class MemoryBookshelfRepository implements BookshelfRepository {
   private books: Book[];
   private readonly history: Map<string, ReadingRecord> = new Map<string, ReadingRecord>();
   private readonly pageBookmarks: Map<string, PageBookmark[]> = new Map<string, PageBookmark[]>();
+  private readonly epubBookmarks = new MemoryEpubBookmarks();
 
   constructor(books: Book[] = [], history: ReadingRecord[] = []) {
     this.books = books.slice();
@@ -45,6 +48,7 @@ export class MemoryBookshelfRepository implements BookshelfRepository {
     this.books = this.books.filter((item: Book) => item.id !== bookId);
     this.history.delete(bookId);
     this.pageBookmarks.delete(bookId);
+    this.epubBookmarks.clear(bookId);
     return book;
   }
   async saveReadingRecord(record: ReadingRecord): Promise<void> {
@@ -71,4 +75,10 @@ export class MemoryBookshelfRepository implements BookshelfRepository {
   async removePageBookmark(bookId: string, pageIndex: number): Promise<void> {
     this.pageBookmarks.set(bookId, (this.pageBookmarks.get(bookId) ?? []).filter((item: PageBookmark) => item.pageIndex !== pageIndex));
   }
+
+  async listEpubBookmarks(bookId: string): Promise<EpubBookmark[]> { return this.epubBookmarks.list(bookId); }
+  async saveEpubBookmark(bookId: string, locator: string, title: string, note: string): Promise<EpubBookmark> {
+    return this.epubBookmarks.save(this.books.find((book: Book) => book.id === bookId), locator, title, note);
+  }
+  async removeEpubBookmark(bookId: string, locator: string): Promise<void> { this.epubBookmarks.remove(bookId, locator); }
 }

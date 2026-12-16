@@ -193,9 +193,66 @@ test('schema 3 activity migration rolls back on failure and preserves books, fil
   try{assert.equal(check.prepare('PRAGMA user_version').get().user_version,3);assert.deepEqual(snapshot(check),before);
     assert.equal(check.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='shelf_activity'").get().n,0);}finally{check.close();}
   f.state.failSql='';const restored=f.createRepository();assert.deepEqual(bookIds(await restored.listBooks()),[a.id,c.id,b.id]);
-  assert.equal(f.state.stores.at(-1).version,4);assert.deepEqual(snapshot(f.state.stores.at(-1).db),before);
+  assert.equal(f.state.stores.at(-1).version,5);assert.deepEqual(snapshot(f.state.stores.at(-1).db),before);
   now=1;const d=activityBook('migrate-d');await restored.addBook(d);assert.equal((await restored.listBooks())[0].id,d.id);
   await restored.saveReadingRecord(new ReadingRecord(b,0.3,'pdf:v1:2:10',1));assert.equal((await restored.listBooks())[0].id,b.id);
+});
+
+test('EPUB bookmark migration rolls back and preserves existing reading data and PDF bookmarks', async t => {
+  const f = fixture(t);
+  let now = 1000;
+  const shelf = f.createRepository(() => now);
+  const pdf = activityBook('existing-pdf'), epub = activityBook('existing-epub', 'EPUB', BookFormat.EPUB);
+  const locator = new EpubReadingPosition('spine:1', '/body/p3:0').locator;
+  const history = new EpubReadingPosition('spine:1', '/body/p9:22', 0.8).locator;
+  await shelf.addBook(pdf);
+  await shelf.addBook(epub);
+  await shelf.savePageBookmark(pdf.id, 1, 'existing PDF note');
+  await shelf.saveReadingRecord(new ReadingRecord(epub, 0.8, history, now));
+  const sql = f.state.stores[0].db;
+  sql.prepare('INSERT INTO reading_time_records VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+    .run('duration', '2026-01-01', epub.id, epub.title, '', 'EPUB', '', '', 1000, 2000, 1000);
+  const snapshot = db => ['shelf_books', 'shelf_history', 'page_bookmarks', 'shelf_activity', 'reading_time_records']
+    .map(table => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+  const before = snapshot(sql);
+  sql.exec('DROP TRIGGER shelf_books_delete_epub_bookmarks; DROP TABLE epub_bookmarks; PRAGMA user_version = 4');
+  f.close();
+
+  f.state.failSql = 'CREATE TRIGGER IF NOT EXISTS shelf_books_delete_epub_bookmarks';
+  await assert.rejects(f.createRepository().listBooks(), { code: 'BOOKSHELF_STORAGE' });
+  const check = new DatabaseSync(f.filename);
+  try {
+    assert.equal(check.prepare('PRAGMA user_version').get().user_version, 4);
+    assert.equal(check.prepare("SELECT name FROM sqlite_master WHERE name='epub_bookmarks'").get(), undefined);
+    assert.deepEqual(snapshot(check), before);
+  } finally { check.close(); }
+
+  f.state.failSql = '';
+  const migrated = f.createRepository(() => now);
+  assert.equal((await migrated.listEpubBookmarks(epub.id)).length, 0);
+  assert.equal(f.state.stores.at(-1).version, 5);
+  for (const [bookId, anchor, note] of [[pdf.id, locator, ''], [epub.id, 'pdf:v1:0:2', ''],
+    [epub.id, history, ''], [epub.id, locator, 'a'.repeat(2001)]]) {
+    await assert.rejects(migrated.saveEpubBookmark(bookId, anchor, 'Chapter', note), { code: 'INVALID_BOOKMARK' });
+  }
+  const first = await migrated.saveEpubBookmark(epub.id, locator, 'Chapter', 'first note');
+  now = 2000;
+  const edited = await migrated.saveEpubBookmark(epub.id, locator, 'Chapter', ' edited note ');
+  assert.equal(edited.createdAt, first.createdAt);
+  assert.equal(edited.updatedAt, now);
+  assert.deepEqual(snapshot(f.state.stores.at(-1).db), before);
+  f.close();
+
+  const reopened = f.createRepository();
+  assert.deepEqual(Array.from(await reopened.listEpubBookmarks(epub.id), mark => mark.note), ['edited note']);
+  await reopened.removeEpubBookmark(epub.id, locator);
+  assert.equal((await reopened.listEpubBookmarks(epub.id)).length, 0);
+  await reopened.saveEpubBookmark(epub.id, locator, 'Chapter', '');
+  await reopened.removeBook(epub.id);
+  assert.equal(f.state.stores.at(-1).db.prepare('SELECT COUNT(*) AS n FROM epub_bookmarks').get().n, 0);
+  assert.equal(f.state.stores.at(-1).db.prepare('SELECT COUNT(*) AS n FROM reading_time_records').get().n, 1);
+  await assert.rejects(reopened.saveEpubBookmark(epub.id, locator, 'Chapter', ''), { code: 'INVALID_BOOKMARK' });
+  assert.equal((await reopened.listPageBookmarks(pdf.id))[0].note, 'existing PDF note');
 });
 
 test('deleting activity is atomic with collection and history deletion and recollection starts fresh',async t=>{
@@ -278,7 +335,7 @@ test('bookmark database upgrade preserves schema 1 books and history and rolls b
   }finally{unchanged.close();}
   f.state.failSql='';const upgraded=f.createRepository();
   assert.equal((await upgraded.listBooks()).length,1);assert.equal((await upgraded.listHistory())[0].progress,0.5);
-  assert.equal(f.state.stores.at(-1).version,4);assert.equal((await upgraded.listPageBookmarks(selected.id)).length,0);
+  assert.equal(f.state.stores.at(-1).version,5);assert.equal((await upgraded.listPageBookmarks(selected.id)).length,0);
   await upgraded.savePageBookmark(selected.id,4,'升级后备注');
   f.close();assert.equal((await f.createRepository().listPageBookmarks(selected.id))[0].note,'升级后备注');
 });
@@ -548,7 +605,7 @@ test('database initialization retries safely and rolls back a partial schema wit
   await assert.rejects(shelf.listBooks(), { code: 'BOOKSHELF_STORAGE' });
   f.state.failSql = '';
   await shelf.addBook(book()); assert.equal((await shelf.listBooks()).length, 1);
-  assert.equal(f.state.stores.at(-1).version, 4);
+  assert.equal(f.state.stores.at(-1).version, 5);
 });
 
 test('unsupported schema and corrupt metadata are reported without clearing the database; result sets always close', async t => {
@@ -561,7 +618,7 @@ test('unsupported schema and corrupt metadata are reported without clearing the 
   db.prepare('UPDATE shelf_books SET metadata = ?').run('{broken');
   await assert.rejects(shelf.listBooks(), { code: 'BOOKSHELF_DATA' });
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM shelf_books').get().count, 1);
-  db.exec('PRAGMA user_version = 5'); f.close();
+  db.exec('PRAGMA user_version = 6'); f.close();
   await assert.rejects(f.createRepository().listBooks(), { code: 'BOOKSHELF_STORAGE' });
   const reopened = new DatabaseSync(f.filename);
   try { assert.equal(reopened.prepare('SELECT metadata FROM shelf_books').get().metadata, '{broken'); }

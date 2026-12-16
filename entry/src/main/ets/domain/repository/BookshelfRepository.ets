@@ -2,6 +2,7 @@ import { Book } from '../model/Book';
 import { ReadingRecord } from '../model/ReadingRecord';
 import { LocalBookFile } from '../model/LocalBookFile';
 import { PageBookmark } from '../model/PageBookmark';
+import { EpubBookmark } from '../model/EpubBookmark';
 
 export interface BookshelfRepository {
   // 按最近收藏或阅读的实际操作顺序返回；元数据与文件更新不改变顺序。
@@ -16,4 +17,7 @@ export interface BookshelfRepository {
   listPageBookmarks(bookId: string): Promise<PageBookmark[]>;
   savePageBookmark(bookId: string, pageIndex: number, note: string): Promise<PageBookmark>;
   removePageBookmark(bookId: string, pageIndex: number): Promise<void>;
+  listEpubBookmarks(bookId: string): Promise<EpubBookmark[]>;
+  saveEpubBookmark(bookId: string, locator: string, title: string, note: string): Promise<EpubBookmark>;
+  removeEpubBookmark(bookId: string, locator: string): Promise<void>;
 }

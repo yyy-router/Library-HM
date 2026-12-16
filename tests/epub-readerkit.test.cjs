@@ -56,6 +56,86 @@ test('EPUB reading saves actual chapter/anchor, restores it after reopening and 
   f.model.dispose(); assert.equal(await f.model.open(f.b), true); const next = driver(); await f.model.attach(next);
   assert.equal(next.position.locator, actual.locator); assert.equal(f.model.fontSize, 24);
 });
+test('EPUB bookmarks save the displayed page start independently of history and jump after a font change', async () => {
+  const f = await reader(), marks = f.model.bookmarks;
+  const chapter = 'OPS/text/second.xhtml', start = '/body/p6:0', end = '/body/p12:34';
+  const displayed = new EpubReadingPosition(chapter, end, 1, 4, start);
+  f.native.emit(displayed);
+  assert.equal(f.model.openBookmarks(), true);
+  await tick();
+  assert.equal(marks.loaded, true);
+  marks.draft = 'Read again';
+  assert.equal(await marks.save(), true);
+  const saved = marks.items[0], anchor = EpubReadingPosition.parse(saved.locator);
+  assert.equal(anchor.path, chapter);
+  assert.equal(anchor.domPos, start);
+  assert.equal(anchor.fraction, 0);
+  await f.model.flush();
+  assert.equal((await f.repository.getReadingRecord(f.b.id)).locator, displayed.locator);
+  assert.equal(f.model.progress, 2 / 3);
+
+  marks.close();
+  f.native.emit(new EpubReadingPosition(chapter, end, 1, 6, start));
+  assert.equal(f.model.openBookmarks(), true);
+  await tick();
+  assert.equal(marks.draft, 'Read again');
+  marks.draft = 'Updated';
+  assert.equal(await marks.save(), true);
+  assert.equal(marks.items.length, 1);
+  assert.equal(marks.items[0].createdAt, saved.createdAt);
+
+  f.model.dispose();
+  await f.model.open(f.b);
+  const native = driver();
+  await f.model.attach(native);
+  await f.model.changeFontSize(26);
+  native.emit(new EpubReadingPosition('OPS/text/first.xhtml', '/body/p2:0', 0.2));
+  assert.equal(f.model.openBookmarks(), true);
+  await tick();
+  let requested;
+  native.goTo = async target => { requested = target; return displayed; };
+  assert.equal(marks.items[0].note, 'Updated');
+  assert.equal(await marks.jump(marks.items[0], mark => f.model.goToBookmark(mark)), true);
+  assert.equal(requested.locator, saved.locator);
+  assert.equal(f.model.fontSize, 26);
+  assert.equal(await marks.remove(marks.items[0]), true);
+  assert.deepEqual(await f.repository.listEpubBookmarks(f.b.id), []);
+  f.model.dispose();
+});
+
+test('EPUB bookmark failures retain the draft and late saves cannot update a new dialog session', async () => {
+  const f = await reader(), marks = f.model.bookmarks;
+  const save = f.repository.saveEpubBookmark.bind(f.repository);
+  f.native.emit(new EpubReadingPosition('OPS/text/first.xhtml', '/body/p2:0', 0.2));
+  assert.equal(f.model.openBookmarks(), true);
+  await tick();
+  marks.draft = 'Keep this draft';
+  f.repository.saveEpubBookmark = async () => { throw new Error('disk failure'); };
+  assert.equal(await marks.save(), false);
+  assert.equal(marks.draft, 'Keep this draft');
+  assert.equal(marks.dirty, true);
+  assert.match(marks.message, /保存失败/);
+  assert.deepEqual(marks.items, []);
+
+  const pending = gate(), started = gate(), other = book('other');
+  await f.repository.addBook(other);
+  f.repository.saveEpubBookmark = async (...args) => { started.resolve(); await pending.promise; return save(...args); };
+  const write = marks.save();
+  await started.promise;
+  await f.model.open(other);
+  const native = driver();
+  await f.model.attach(native);
+  native.emit(new EpubReadingPosition('OPS/text/second.xhtml', '/body/p5:0', 0.2));
+  assert.equal(f.model.openBookmarks(), true);
+  pending.resolve();
+  assert.equal(await write, false);
+  await tick();
+  assert.equal(marks.loaded, true);
+  assert.deepEqual(marks.items, []);
+  assert.equal(marks.draft, '');
+  assert.equal((await f.repository.listEpubBookmarks(f.b.id))[0].note, 'Keep this draft');
+  f.model.dispose();
+});
 test('EPUB page buttons are hidden by default and the saved preference survives reopening without changing reading position',async()=>{
   const f=await reader(),position=new EpubReadingPosition('OPS/text/second.xhtml','/body/p30:2',0.4);
   assert.equal(f.model.showPageButtons,false);f.native.emit(position);await f.model.changePageButtons(true);
@@ -527,6 +607,7 @@ test('native displayed end anchors update progress and completion restores the a
  await nativeCall(f,1,opening);f.emit(1,'0=0#0;@;0',0,2,'0=0#9;@;0');await tick();assert.equal(await f.reader.capture(),undefined);
  f.emit(1,'0=0#0;@;0',0,3,'0=0#3;@;0');assert.equal((await opening).fraction,0.4);
  f.emit(1,'0=0#4;@;0',1,3,'0=0#9;@;0');const last=await f.reader.capture();assert.equal(last.fraction,1);assert.equal(last.domPos,'0=0#9;@;0');
+ assert.equal(last.startDomPos,'0=0#4;@;0');
  f.emit(1,'0=0#0;@;0',0,3,'0=0#3;@;0');assert.equal((await f.reader.capture()).fraction,0.4);
  f.reader.close();f.document.close();await tick();
 });
