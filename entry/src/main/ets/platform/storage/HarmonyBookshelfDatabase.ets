@@ -2,7 +2,7 @@ import { relationalStore } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { AppError } from '../../core/error/AppError';
 import { BOOKSHELF_SCHEMA, BOOKSHELF_DELETE_HISTORY, BOOKSHELF_DELETE_BOOKMARKS, BOOKSHELF_ACTIVITY_TRIGGERS,
-  BookshelfDatabase, DatabaseRow, DatabaseValue } from '../../data/local/BookshelfDatabase';
+  BOOKSHELF_EPUB_BOOKMARK_SCHEMA, BOOKSHELF_DELETE_EPUB_BOOKMARKS, BookshelfDatabase, DatabaseRow, DatabaseValue } from '../../data/local/BookshelfDatabase';
 
 export class HarmonyBookshelfDatabase implements BookshelfDatabase {
   private context: common.Context | undefined = undefined;
@@ -54,17 +54,22 @@ export class HarmonyBookshelfDatabase implements BookshelfDatabase {
     let store: relationalStore.RdbStore | undefined = undefined;
     try {
       store = await relationalStore.getRdbStore(context, config);
-      if (store.version > 4) throw new Error('Unsupported database version');
-      if (store.version < 4) {
+      const version = store.version;
+      if (version > 5) throw new Error('Unsupported database version');
+      if (version < 5) {
         store.beginTransaction();
         try {
-          for (const sql of BOOKSHELF_SCHEMA) await store.executeSql(sql);
-          store.version = 4;
+          if (version < 4) {
+            for (const sql of BOOKSHELF_SCHEMA) await store.executeSql(sql);
+          }
+          for (const sql of BOOKSHELF_EPUB_BOOKMARK_SCHEMA) await store.executeSql(sql);
+          store.version = 5;
           store.commit();
         } catch { store.rollBack(); throw new Error('Database initialization failed'); }
       } else {
         await store.executeSql(BOOKSHELF_DELETE_HISTORY);
         await store.executeSql(BOOKSHELF_DELETE_BOOKMARKS);
+        await store.executeSql(BOOKSHELF_DELETE_EPUB_BOOKMARKS);
         for (const sql of BOOKSHELF_ACTIVITY_TRIGGERS) await store.executeSql(sql);
       }
       return store;

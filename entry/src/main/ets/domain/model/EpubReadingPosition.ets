@@ -4,8 +4,10 @@ export class EpubReadingPosition {
   readonly domPos: string;
   readonly fraction: number;
   readonly pageIndex: number;
-  constructor(path: string, domPos: string = '', fraction: number = 0, pageIndex: number = 0) {
+  readonly startDomPos: string;
+  constructor(path: string, domPos: string = '', fraction: number = 0, pageIndex: number = 0, startDomPos: string = domPos) {
     this.path = path; this.domPos = domPos; this.fraction = fraction; this.pageIndex = pageIndex;
+    this.startDomPos = startDomPos;
   }
   isValid(): boolean {
     const valid = !!this.path && this.path.length <= 4096 && !/[\x00-\x1f]/.test(this.path) &&

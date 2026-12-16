@@ -1,8 +1,9 @@
 import { AppError } from '../../core/error/AppError';
-import { Book } from '../../domain/model/Book';
+import { Book, BookFormat } from '../../domain/model/Book';
 import { LocalBookFile } from '../../domain/model/LocalBookFile';
 import { ReadingRecord } from '../../domain/model/ReadingRecord';
 import { PageBookmark } from '../../domain/model/PageBookmark';
+import { EpubBookmark } from '../../domain/model/EpubBookmark';
 import { BookshelfRepository } from '../../domain/repository/BookshelfRepository';
 import { BookshelfDatabase, DatabaseRow } from './BookshelfDatabase';
 import { BookSnapshot } from './BookSnapshot';
@@ -158,6 +159,49 @@ export class PersistentBookshelfRepository implements BookshelfRepository {
       if (bookmark.isValid()) return bookmark;
     }
     throw new AppError('BOOKMARK_DATA', '本地书签无法读取，原有数据已保留，请重试。');
+  }
+
+  listEpubBookmarks(bookId: string): Promise<EpubBookmark[]> {
+    return this.run(async () => {
+      const rows = await this.database.query('SELECT m.book_id, m.locator, m.title, m.note, m.created_at, m.updated_at ' +
+        'FROM epub_bookmarks m INNER JOIN shelf_books b ON b.book_id = m.book_id ' +
+        'WHERE m.book_id = ? ORDER BY m.created_at DESC, m.locator ASC', [bookId]);
+      return rows.map((row: DatabaseRow) => this.decodeEpubBookmark(row));
+    });
+  }
+
+  saveEpubBookmark(bookId: string, locator: string, title: string, note: string): Promise<EpubBookmark> {
+    return this.run(async () => {
+      const now = this.now();
+      const draft = new EpubBookmark(bookId, locator, title, note, now, now);
+      if (!draft.isValid()) throw new AppError('INVALID_BOOKMARK', '阅读位置或备注无效，无法保存书签。');
+      const book = await this.findBook(bookId);
+      if (!book?.hasLocalFile() || (book.localFile!.format || book.format) !== BookFormat.EPUB) {
+        throw new AppError('INVALID_BOOKMARK', '书架中没有可用的 EPUB，无法保存书签。');
+      }
+      // 条件写入与删除触发器配合，防止迟到操作留下孤立书签。
+      await this.database.execute('INSERT INTO epub_bookmarks (book_id, locator, title, note, created_at, updated_at) ' +
+        'SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM shelf_books WHERE book_id = ?) ' +
+        'ON CONFLICT(book_id, locator) DO UPDATE SET title = excluded.title, note = excluded.note, updated_at = excluded.updated_at',
+        [bookId, locator, title.trim(), note.trim(), now, now, bookId]);
+      const rows = await this.database.query('SELECT book_id, locator, title, note, created_at, updated_at FROM epub_bookmarks ' +
+        'WHERE book_id = ? AND locator = ?', [bookId, locator]);
+      if (!rows.length) throw new AppError('INVALID_BOOKMARK', '书籍已从书架移除，无法保存书签。');
+      return this.decodeEpubBookmark(rows[0]);
+    });
+  }
+
+  removeEpubBookmark(bookId: string, locator: string): Promise<void> {
+    return this.run(() => this.database.execute('DELETE FROM epub_bookmarks WHERE book_id = ? AND locator = ?', [bookId, locator]));
+  }
+
+  private decodeEpubBookmark(row: DatabaseRow): EpubBookmark {
+    if (typeof row.book_id === 'string' && typeof row.locator === 'string' && typeof row.title === 'string' &&
+      typeof row.note === 'string' && typeof row.created_at === 'number' && typeof row.updated_at === 'number') {
+      const bookmark = new EpubBookmark(row.book_id, row.locator, row.title, row.note, row.created_at, row.updated_at);
+      if (bookmark.isValid()) return bookmark;
+    }
+    throw new AppError('BOOKMARK_DATA', '本地 EPUB 书签无法读取，原有数据已保留，请重试。');
   }
 
   private decodeBook(row: DatabaseRow): Book {

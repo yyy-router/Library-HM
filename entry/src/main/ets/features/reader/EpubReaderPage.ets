@@ -1,6 +1,7 @@
 import { EpubReaderViewModel } from './EpubReaderViewModel';
 import { EpubContentsDialog } from './EpubContentsDialog';
 import { EpubSettingsDialog } from './EpubSettingsDialog';
+import { EpubBookmarksDialog } from './EpubBookmarksDialog';
 import { ReaderTheme } from '../../shared/theme/ReaderTheme';
 
 @Component
@@ -17,7 +18,31 @@ export struct EpubReaderPage {
     builder: EpubSettingsDialog({ viewModel: this.viewModel, onClose: (): void => { this.settings.close(); } }),
     customStyle: true, alignment: DialogAlignment.Center, autoCancel: true
   });
-  aboutToDisappear(): void { this.contents.close(); this.settings.close(); }
+  private bookmarks: CustomDialogController = new CustomDialogController({
+    builder: EpubBookmarksDialog({ viewModel: this.viewModel.bookmarks, reader: this.viewModel,
+      onClose: (): void => { this.requestCloseBookmarks(); } }),
+    customStyle: true, alignment: DialogAlignment.Center, autoCancel: false,
+    onWillDismiss: (): void => { this.requestCloseBookmarks(); }
+  });
+
+  aboutToDisappear(): void { this.contents.close(); this.settings.close(); this.closeBookmarks(); }
+
+  private closeBookmarks(): void {
+    this.bookmarks.close();
+    this.viewModel.bookmarks.close();
+  }
+
+  private requestCloseBookmarks(): void {
+    const model = this.viewModel.bookmarks;
+    if (model.working) return;
+    if (!model.dirty) { this.closeBookmarks(); return; }
+    const session = model.session;
+    this.getUIContext().showAlertDialog({ title: '备注尚未保存', message: '放弃修改并关闭书签？',
+      primaryButton: { value: '继续编辑', action: (): void => {} },
+      secondaryButton: { value: '放弃修改', action: (): void => {
+        if (model.session === session && !model.working) this.closeBookmarks();
+      } } });
+  }
   @Builder
   emptyDocument() { Blank() }
   @Builder
@@ -33,6 +58,9 @@ export struct EpubReaderPage {
         Text(this.viewModel.book.title).fontSize(17).fontWeight(FontWeight.Medium).fontColor(ReaderTheme.INK)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         this.action('目录', () => this.viewModel.ready && !this.viewModel.navigating && !this.viewModel.settingsSaving, (): void => { this.contents.open(); })
+        this.action('书签', () => this.viewModel.canOpenBookmarks, (): void => {
+          if (this.viewModel.openBookmarks()) this.bookmarks.open();
+        })
         this.action('阅读设置', () => this.viewModel.ready && !this.viewModel.navigating, (): void => { this.settings.open(); })
       }.width('100%').height(60).padding({ left: 16, right: 16 }).backgroundColor(ReaderTheme.SURFACE)
       Stack() {
